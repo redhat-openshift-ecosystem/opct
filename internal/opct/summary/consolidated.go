@@ -37,6 +37,11 @@ type ConsolidatedSummary struct {
 	// testBaselineURL overrides the baseline API URL for testing.
 	// Zero value uses the production default. Set by tests only.
 	testBaselineURL string
+
+	// testDocSourceOverride allows tests to override the documentation source
+	// URL for a given plugin without making external network calls. If non-nil
+	// and returns ok==true, its URLs are used for that plugin.
+	testDocSourceOverride func(pluginName string) (userURL, sourceURL string, ok bool)
 }
 
 type ConsolidatedSummaryInput struct {
@@ -1180,16 +1185,25 @@ func (cs *ConsolidatedSummary) buildDocumentationForPlugin(pluginName string) er
 		return nil
 	}
 
+	// Allow tests to override doc URLs to a local httptest server.
+	if cs.testDocSourceOverride != nil {
+		if u, s, ok := cs.testDocSourceOverride(pluginName); ok {
+			docUserBaseURL = u
+			docSourceBaseURL = s
+		}
+	}
+
 	if ps.Documentation == nil {
-		ps.Documentation = plugin.NewTestDocumentation(docUserBaseURL, docSourceBaseURL)
-		err := ps.Documentation.Load()
-		if err != nil {
-			return err
+		doc := plugin.NewTestDocumentation(docUserBaseURL, docSourceBaseURL)
+		if err := doc.Load(); err != nil {
+			log.Warnf("skipping documentation for plugin %q: failed to load test documentation from %q: %v", pluginName, docSourceBaseURL, err)
+			return nil
 		}
-		err = ps.Documentation.BuildIndex()
-		if err != nil {
-			return err
+		if err := doc.BuildIndex(); err != nil {
+			log.Warnf("skipping documentation for plugin %q: failed to build documentation index from %q: %v", pluginName, docSourceBaseURL, err)
+			return nil
 		}
+		ps.Documentation = doc
 	}
 
 	for _, test := range ps.Tests {
