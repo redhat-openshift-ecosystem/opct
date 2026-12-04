@@ -130,7 +130,12 @@ func (d *TestDocumentation) Load() error {
 
 		res, err := client.Do(req)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// Do not retry parent context cancellation, but retry per-attempt timeouts
+			// (client Timeout surfaces as DeadlineExceeded with Background context).
+			if errors.Is(err, context.Canceled) {
+				return fmt.Errorf("request to %s %q failed: %w", app, url, err)
+			}
+			if errors.Is(err, context.DeadlineExceeded) && req.Context().Err() != nil {
 				return fmt.Errorf("request to %s %q failed: %w", app, url, err)
 			}
 			lastErr = err
@@ -150,7 +155,6 @@ func (d *TestDocumentation) Load() error {
 			}
 			if err != nil {
 				// Treat body-read errors as retryable transient.
-				lastErr = err
 				log.Debugf("attempt %d/%d: failed to read response body for %s %q (status %d): %v", attempt, docMaxAttempts, app, url, res.StatusCode, err)
 				if attempt < docMaxAttempts {
 					sleepFn(backoffForAttempt(attempt))
@@ -207,6 +211,10 @@ func (d *TestDocumentation) BuildIndex() error {
 				log.Debugf("Error BuildIndex(): unable to build documentation index for line: %s", line)
 			}
 			testName := testArr[1]
+			if number < 3 {
+				log.Debugf("BuildIndex(): skipping malformed documentation line %d: %s", number, line)
+				continue
+			}
 			d.Tests[testName] = &TestDocumentationItem{
 				Name: testName,
 				// The test reference/section are defined in the third line before the name definition.

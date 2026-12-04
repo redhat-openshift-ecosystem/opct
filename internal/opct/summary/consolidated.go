@@ -44,6 +44,16 @@ type ConsolidatedSummary struct {
 	testDocSourceOverride func(pluginName string) (userURL, sourceURL string, ok bool)
 }
 
+// SetDocSourceOverride sets the documentation source override for tests.
+func (cs *ConsolidatedSummary) SetDocSourceOverride(fn func(pluginName string) (string, string, bool)) {
+	cs.testDocSourceOverride = fn
+}
+
+// BuildDocumentationPublic exposes buildDocumentation for tests in other packages.
+func (cs *ConsolidatedSummary) BuildDocumentationPublic() error {
+	return cs.buildDocumentation()
+}
+
 type ConsolidatedSummaryInput struct {
 	Archive     string
 	ArchiveBase string

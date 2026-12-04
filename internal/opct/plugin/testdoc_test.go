@@ -194,3 +194,41 @@ func TestLoad_ErrorIncludesURLAndStatus(t *testing.T) {
 	assert.Contains(t, err.Error(), srv.URL)
 	assert.Contains(t, err.Error(), "500")
 }
+
+func TestLoad_TimeoutThenSuccess(t *testing.T) {
+	// First attempt times out (client timeout), second succeeds — verifies per-attempt timeout is retried.
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			// Simulate slow handler exceeding client timeout
+			time.Sleep(50 * time.Millisecond)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	sleepCalls := 0
+	doc := newTestDocForTest(t, srv.URL, &sleepCalls)
+	// Very short timeout to trigger DeadlineExceeded on first attempt
+	client := srv.Client()
+	client.Timeout = 10 * time.Millisecond
+	doc.SetHTTPClient(client)
+
+	err := doc.Load()
+	require.NoError(t, err)
+	assert.Equal(t, 2, attempts, "timeout should be retried and succeed on second attempt")
+	assert.Equal(t, 1, sleepCalls)
+}
+
+func TestLoad_BuildIndexBoundsCheck(t *testing.T) {
+	// Malformed doc with no preceding header — should not panic
+	doc := NewTestDocumentation("https://example.com/blob/doc.md", "https://example.com/raw.md")
+	malformed := "- Defined in code as: [sig-foo] test\n"
+	doc.Raw = &malformed
+	require.NotPanics(t, func() {
+		require.NoError(t, doc.BuildIndex())
+	})
+}
