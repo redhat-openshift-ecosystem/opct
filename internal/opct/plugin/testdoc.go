@@ -57,8 +57,18 @@ func newDocRetryClient() *retryablehttp.Client {
 	c.RetryWaitMax = 2 * time.Second
 	c.HTTPClient = &http.Client{Timeout: docDefaultTimeout}
 	c.CheckRetry = docCheckRetry
+	c.Backoff = docCappedBackoff
 	c.Logger = nil
 	return c
+}
+
+// docCappedBackoff wraps DefaultBackoff to cap Retry-After values at max.
+func docCappedBackoff(min, max time.Duration, attemptNum int, resp *http.Response) time.Duration {
+	wait := retryablehttp.DefaultBackoff(min, max, attemptNum, resp)
+	if wait > max {
+		wait = max
+	}
+	return wait
 }
 
 // docCheckRetry extends ErrorPropagatedRetryPolicy to also retry 408 and
