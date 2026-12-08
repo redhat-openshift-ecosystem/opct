@@ -195,6 +195,12 @@ podSpec:
               name: plugins-config
               key: test-provider
               optional: true
+        - name: EXTENSIONS_PAYLOAD_OVERRIDE
+          valueFrom:
+            configMapKeyRef:
+              name: plugins-config
+              key: extensions-payload-image
+              optional: true
         - name: PLUGIN_NAME
           value: "openshift-kube-conformance"
 

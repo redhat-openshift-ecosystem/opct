@@ -63,6 +63,15 @@ type RunOptions struct {
 	// via the plugins-config ConfigMap.
 	testProvider string
 
+	// extensionsPayloadImage is a release payload image reachable from the
+	// target cluster (e.g. a mirror registry on a disconnected installation).
+	// openshift-tests extracts external test binaries from the payload
+	// referenced by ClusterVersion, which is unreachable on disconnected
+	// clusters; this override redirects that extraction. Exposed to the
+	// tests containers as EXTENSIONS_PAYLOAD_OVERRIDE via the plugins-config
+	// ConfigMap.
+	extensionsPayloadImage string
+
 	// Pre-run validation retry/timeout configuration
 	validationTimeout       int
 	validationRetryInterval int
@@ -221,7 +230,8 @@ func NewCmdRun() *cobra.Command {
 
 	cmd.Flags().StringVar(&o.mode, "workflow", defaultRunMode, "Workflow. Choose one: regular, upgrade, disconnected")
 	cmd.Flags().StringVar(&o.upgradeImage, "upgrade-to-image", defaultUpgradeImage, "Target OpenShift Release Image. Example: oc adm release info 4.11.18 -o jsonpath={.image}")
-	cmd.Flags().StringVar(&o.imageRepository, "image-repository", "", "Image repository containing required images test environment. Example: --mirror-repository mirror.repository.net/opct")
+	cmd.Flags().StringVar(&o.imageRepository, "image-repository", "", "Image repository containing required images test environment. Example: --mirror-repository mirror.registry.net/opct")
+	cmd.Flags().StringVar(&o.extensionsPayloadImage, "extensions-payload-image", "", "Release payload image reachable from the target cluster, used by openshift-tests to extract external test binaries. Set on disconnected clusters with a mirrored payload, e.g. --extensions-payload-image mirror.registry.net/openshift-release-dev/ocp-v5.0-art-dev:4.19.0-0.nightly-2026-01-01-000000")
 
 	cmd.Flags().IntVar(&o.timeout, "timeout", defaultRunTimeoutSeconds, "Execution timeout in seconds")
 	cmd.Flags().BoolVarP(&o.watch, "watch", "w", defaultRunWatchFlag, "Keep watch status after running")
@@ -666,6 +676,13 @@ func (r *RunOptions) Run(cli *client.Client) error {
 	if len(r.testProvider) > 0 {
 		configPlugins.Data["test-provider"] = r.testProvider
 		log.Infof("Setting openshift-tests provider configuration: %s", r.testProvider)
+	}
+	// Release payload image for openshift-tests external-binary extraction. On
+	// disconnected clusters the payload referenced by ClusterVersion is
+	// unreachable, so the extraction must be redirected to a mirror.
+	if len(r.extensionsPayloadImage) > 0 {
+		configPlugins.Data["extensions-payload-image"] = r.extensionsPayloadImage
+		log.Infof("Setting openshift-tests extensions payload image: %s", r.extensionsPayloadImage)
 	}
 	configPlugins.Data["suiteNameKubernetesConformance"] = suiteNameKubernetesConformance
 	log.Debugf("Setting configMapData[suiteNameKubernetesConformance] to %s", suiteNameKubernetesConformance)

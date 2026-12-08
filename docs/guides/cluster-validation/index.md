@@ -367,8 +367,17 @@ If you have a disconnected mirror registry configured
 *Steps*:
 
 ```sh
-./opct run --workflow=disconnected --image-repository ${TARGET_REPO}
+./opct run --workflow=disconnected \
+    --image-repository ${TARGET_REPO} \
+    --extensions-payload-image ${MIRRORED_PAYLOAD}
 ```
+
+`--extensions-payload-image` is the release payload image as mirrored to the
+disconnected registry (the image `oc adm release mirror` creates, tagged with
+the release version). `openshift-tests` extracts its external test binaries
+from the release payload; on a disconnected cluster the payload referenced by
+the ClusterVersion is unreachable, so the extraction must be redirected to the
+mirror.
 
 !!! note
     Disconnected validation is supported on platform types `External` and
