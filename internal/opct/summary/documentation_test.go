@@ -1,6 +1,7 @@
 package summary
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -105,7 +106,7 @@ func TestBuildDocumentation_SuccessStillLinks(t *testing.T) {
 	}
 	cs.Provider.Sonobuoy.Cluster = &discovery.ClusterSummary{APIVersion: "v1.32.0"}
 
-	err := cs.buildDocumentationForPlugin(plugin.PluginNameKubernetesConformance)
+	err := cs.buildDocumentationForPlugin(context.Background(), plugin.PluginNameKubernetesConformance)
 	require.NoError(t, err)
 	require.NotNil(t, cs.Provider.OpenShift.PluginResultK8sConformance.Documentation)
 	// Lookup should have populated Documentation field for the failed test.
@@ -132,7 +133,7 @@ func TestBuildDocumentation_404NonRetryableIsGraceful(t *testing.T) {
 	}
 	cs.Provider.Sonobuoy.Cluster = &discovery.ClusterSummary{APIVersion: "v1.32.0"}
 
-	err := cs.buildDocumentationForPlugin(plugin.PluginNameKubernetesConformance)
+	err := cs.buildDocumentationForPlugin(context.Background(), plugin.PluginNameKubernetesConformance)
 	require.NoError(t, err)
 	assert.Nil(t, cs.Provider.OpenShift.PluginResultK8sConformance.Documentation)
 	assert.Equal(t, []string{failed}, cs.Provider.OpenShift.PluginResultK8sConformance.FailedList)

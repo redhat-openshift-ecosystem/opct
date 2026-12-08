@@ -1,6 +1,7 @@
 package report
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -113,11 +114,15 @@ func TestReportGenerationWithDocFetchFailures(t *testing.T) {
 	assert.NotEmpty(t, csOK.Provider.OpenShift.PluginResultK8sConformance.Tests["[sig-api] k8s test [Suite:k8s]"].Documentation)
 	assert.Empty(t, csFail.Provider.OpenShift.PluginResultK8sConformance.Tests["[sig-api] k8s test [Suite:k8s]"].Documentation)
 
-	// Verify report generation still populates and preserves pass/fail without panic
+	// Verify report generation populates, preserves pass/fail, and serializes
+	// to JSON (the opct-report.json payload) without error.
 	for _, cs := range []*summary.ConsolidatedSummary{csOK, csFail} {
 		rd := NewReportData(false)
 		require.NoError(t, rd.Populate(cs))
-		// Failed counts must be preserved
 		assert.Equal(t, 1, len(cs.Provider.OpenShift.PluginResultK8sConformance.FailedFiltered))
+
+		data, err := json.MarshalIndent(rd, "", " ")
+		require.NoError(t, err, "report JSON serialization must not fail")
+		assert.Greater(t, len(data), 0, "report JSON must be non-empty")
 	}
 }

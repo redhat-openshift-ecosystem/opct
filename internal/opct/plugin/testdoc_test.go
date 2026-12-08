@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -161,7 +162,7 @@ func TestLoad(t *testing.T) {
 				return func(w http.ResponseWriter, r *http.Request) {
 					*attempts++
 					if *attempts == 1 {
-						time.Sleep(50 * time.Millisecond)
+						time.Sleep(1 * time.Second)
 						return
 					}
 					w.WriteHeader(http.StatusOK)
@@ -169,7 +170,7 @@ func TestLoad(t *testing.T) {
 				}
 			},
 			modifyClient: func(c *retryablehttp.Client) {
-				c.HTTPClient.Timeout = 10 * time.Millisecond
+				c.HTTPClient.Timeout = 200 * time.Millisecond
 			},
 			wantAttempts: 2,
 		},
@@ -188,7 +189,7 @@ func TestLoad(t *testing.T) {
 			}
 			doc.SetRetryClient(rc)
 
-			err := doc.Load()
+			err := doc.Load(context.Background())
 			if tt.wantErr {
 				require.Error(t, err)
 				for _, s := range tt.errContains {

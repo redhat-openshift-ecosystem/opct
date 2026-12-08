@@ -96,8 +96,9 @@ func (d *TestDocumentation) SetRetryClient(c *retryablehttp.Client) {
 	d.retryClient = c
 }
 
-// Load documentation from Suite and save it to further query
-func (d *TestDocumentation) Load() error {
+// Load fetches documentation from SourceBaseURL. The caller's context bounds
+// the total wall time; each attempt also has its own per-request timeout.
+func (d *TestDocumentation) Load(ctx context.Context) error {
 	app := "Test Documentation"
 	url := ""
 	if d.SourceBaseURL != nil {
@@ -109,7 +110,12 @@ func (d *TestDocumentation) Load() error {
 		client = newDocRetryClient()
 	}
 
-	resp, err := client.Get(url)
+	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return fmt.Errorf("failed to create request to %s %q: %w", app, url, err)
+	}
+
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to fetch %s %q: %w", app, url, err)
 	}
@@ -124,6 +130,9 @@ func (d *TestDocumentation) Load() error {
 		return fmt.Errorf("unexpected HTTP status code %d to %s %q", resp.StatusCode, app, url)
 	}
 
+	// Body read failures after 200 OK are not retried — the HTTP request
+	// already succeeded so retryablehttp won't trigger. Graceful degradation
+	// in the caller handles these as doc-unavailable.
 	resBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return fmt.Errorf("failed to read response body for %s %q: %w", app, url, err)

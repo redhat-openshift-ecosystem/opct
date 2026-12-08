@@ -4,11 +4,13 @@ package summary
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -1131,19 +1133,25 @@ func createDir(path string, ignoreexisting bool) error {
 	return nil
 }
 
-// applyFilterFlaky process the FailedFilterSuite for each plugin, **excluding** failures from
-// baseline test.
+// docPhaseTimeout caps the total wall time for fetching documentation across
+// all plugins (3 plugins × 3 attempts × 10s per-request = 90s worst case,
+// rounded up with margin for backoff waits).
+const docPhaseTimeout = 120 * time.Second
+
 func (cs *ConsolidatedSummary) buildDocumentation() error {
-	err := cs.buildDocumentationForPlugin(plugin.PluginNameOpenShiftUpgrade)
+	ctx, cancel := context.WithTimeout(context.Background(), docPhaseTimeout)
+	defer cancel()
+
+	err := cs.buildDocumentationForPlugin(ctx, plugin.PluginNameOpenShiftUpgrade)
 	if err != nil {
 		return err
 	}
-	err = cs.buildDocumentationForPlugin(plugin.PluginNameKubernetesConformance)
+	err = cs.buildDocumentationForPlugin(ctx, plugin.PluginNameKubernetesConformance)
 	if err != nil {
 		return err
 	}
 
-	err = cs.buildDocumentationForPlugin(plugin.PluginNameOpenShiftConformance)
+	err = cs.buildDocumentationForPlugin(ctx, plugin.PluginNameOpenShiftConformance)
 	if err != nil {
 		return err
 	}
@@ -1152,7 +1160,7 @@ func (cs *ConsolidatedSummary) buildDocumentation() error {
 }
 
 // buildDocumentationForPlugin builds the documentation for the test failure for each plugin.
-func (cs *ConsolidatedSummary) buildDocumentationForPlugin(pluginName string) error {
+func (cs *ConsolidatedSummary) buildDocumentationForPlugin(ctx context.Context, pluginName string) error {
 	var (
 		ps               *plugin.OPCTPluginSummary
 		version          string
@@ -1205,7 +1213,7 @@ func (cs *ConsolidatedSummary) buildDocumentationForPlugin(pluginName string) er
 
 	if ps.Documentation == nil {
 		doc := plugin.NewTestDocumentation(docUserBaseURL, docSourceBaseURL)
-		if err := doc.Load(); err != nil {
+		if err := doc.Load(ctx); err != nil {
 			log.Warnf("skipping documentation for plugin %q: failed to load test documentation from %q: %v", pluginName, docSourceBaseURL, err)
 			return nil
 		}
