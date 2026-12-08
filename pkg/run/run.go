@@ -424,7 +424,6 @@ func (r *RunOptions) PreRunSetup(kclient kubernetes.Interface) error {
 	// Create the Deployment of dedicated-e2e-controller.
 	// The controller watches for new pods failed to schedule, and apply
 	// tolerations.
-	// TODO(mtulio): change the image registry to dynamic to support disconnected setup.
 	if r.dedicated {
 		deployment := &appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{
@@ -450,7 +449,7 @@ func (r *RunOptions) PreRunSetup(kclient kubernetes.Interface) error {
 						Containers: []v1.Container{
 							{
 								Name:            "controller",
-								Image:           pkg.ControllerImage,
+								Image:           r.controllerImage(),
 								ImagePullPolicy: v1.PullAlways,
 								Command: []string{
 									"opct",
@@ -481,6 +480,17 @@ func (r *RunOptions) PreRunSetup(kclient kubernetes.Interface) error {
 	}
 
 	return nil
+}
+
+// controllerImage returns the image for the dedicated-e2e-controller
+// deployment. With a custom image repository (disconnected installations)
+// the default quay.io image is unreachable, so the CLI image mirrored into
+// the repository is used instead, tagged with the running CLI version.
+func (r *RunOptions) controllerImage() string {
+	if r.imageRepository == "" {
+		return pkg.ControllerImage
+	}
+	return fmt.Sprintf("%s/opct:%s", r.imageRepository, version.Version.Version)
 }
 
 // createConfigMap generic way to create the configMap on the certification namespace.
