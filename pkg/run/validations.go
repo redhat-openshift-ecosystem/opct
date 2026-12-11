@@ -39,7 +39,7 @@ func (r *RunOptions) PreRunValidations(kclient kubernetes.Interface, restConfig 
 		r.OpenshiftTestsImage,
 		r.CollectorImage,
 		r.MustGatherMonitoringImage,
-		pkg.ControllerImage,
+		r.controllerImage(),
 	})
 	if len(errImages) > 0 {
 		log.Errorf("preflights checks failed: configured images are not accessible: %v", errImages)
