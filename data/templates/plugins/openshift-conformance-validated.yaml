@@ -65,7 +65,7 @@ podSpec:
         - name: KUBECONFIG
           value: "/tmp/shared/kubeconfig"
         - name: DEFAULT_SUITE_NAME
-          value: "openshift/conformance"
+          value: "openshift/conformance/parallel"
         - name: OT_RUN_COMMAND
           value: "run"
         - name: PLUGIN_NAME
