@@ -189,6 +189,18 @@ podSpec:
               key: suiteNameKubernetesConformance
         - name: OT_RUN_COMMAND
           value: "run"
+        - name: TEST_PROVIDER
+          valueFrom:
+            configMapKeyRef:
+              name: plugins-config
+              key: test-provider
+              optional: true
+        - name: EXTENSIONS_PAYLOAD_OVERRIDE
+          valueFrom:
+            configMapKeyRef:
+              name: plugins-config
+              key: extensions-payload-image
+              optional: true
         - name: PLUGIN_NAME
           value: "openshift-kube-conformance"
 
@@ -242,6 +254,12 @@ spec:
         configMapKeyRef:
           name: plugins-config
           key: run-mode
+    - name: TEST_PROVIDER
+      valueFrom:
+        configMapKeyRef:
+          name: plugins-config
+          key: test-provider
+          optional: true
     - name: DEV_MODE_COUNT
       valueFrom:
         configMapKeyRef:
