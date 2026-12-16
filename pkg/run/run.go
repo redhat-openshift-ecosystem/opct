@@ -289,6 +289,9 @@ func NewCmdRun() *cobra.Command {
 	hideOptionalFlags(cmd, "collector-image")
 	hideOptionalFlags(cmd, "must-gather-monitoring-image")
 	hideOptionalFlags(cmd, "openshift-tests-image")
+	// Auto-resolved from the cluster's image content sources; use this flag
+	// only when auto-discovery cannot find the mirrored payload.
+	hideOptionalFlags(cmd, "extensions-payload-image")
 
 	// Alias flags
 	// The normalize function runs for every flag lookup, so the deprecation
