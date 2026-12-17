@@ -1,12 +1,15 @@
 package plugin
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/hashicorp/go-retryablehttp"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -29,6 +32,8 @@ type TestDocumentation struct {
 	// Example: for the e2e test '[sig-machinery] run instance', the following map will be created:
 	// map['[sig-machinery] run instance']='#sig-machinery--run-instance'
 	Tests map[string]*TestDocumentationItem
+
+	retryClient *retryablehttp.Client
 }
 
 // TestDocumentationItem refers to items documented by
@@ -40,37 +45,97 @@ type TestDocumentationItem struct {
 	URLFragment string
 }
 
+const (
+	docDefaultTimeout = 10 * time.Second
+	docMaxRetries     = 2 // 2 retries = 3 total attempts
+)
+
+func newDocRetryClient() *retryablehttp.Client {
+	c := retryablehttp.NewClient()
+	c.RetryMax = docMaxRetries
+	c.RetryWaitMin = 1 * time.Second
+	c.RetryWaitMax = 2 * time.Second
+	c.HTTPClient = &http.Client{Timeout: docDefaultTimeout}
+	c.CheckRetry = docCheckRetry
+	c.Backoff = docCappedBackoff
+	c.Logger = nil
+	return c
+}
+
+// docCappedBackoff wraps DefaultBackoff to cap Retry-After values at max.
+func docCappedBackoff(min, max time.Duration, attemptNum int, resp *http.Response) time.Duration {
+	wait := retryablehttp.DefaultBackoff(min, max, attemptNum, resp)
+	if wait > max {
+		wait = max
+	}
+	return wait
+}
+
+// docCheckRetry extends ErrorPropagatedRetryPolicy to also retry 408 and
+// preserve status codes in error messages for 429 on exhaustion.
+func docCheckRetry(ctx context.Context, resp *http.Response, err error) (bool, error) {
+	if resp != nil {
+		switch resp.StatusCode {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests:
+			return true, fmt.Errorf("unexpected HTTP status %s", resp.Status)
+		}
+	}
+	return retryablehttp.ErrorPropagatedRetryPolicy(ctx, resp, err)
+}
+
 func NewTestDocumentation(user, source string) *TestDocumentation {
 	return &TestDocumentation{
 		UserBaseURL:   &user,
 		SourceBaseURL: &source,
+		retryClient:   newDocRetryClient(),
 	}
 }
 
-// Load documentation from Suite and save it to further query
-func (d *TestDocumentation) Load() error {
+// SetRetryClient overrides the retry client (for tests).
+func (d *TestDocumentation) SetRetryClient(c *retryablehttp.Client) {
+	d.retryClient = c
+}
+
+// Load fetches documentation from SourceBaseURL. The caller's context bounds
+// the total wall time; each attempt also has its own per-request timeout.
+func (d *TestDocumentation) Load(ctx context.Context) error {
 	app := "Test Documentation"
-	req, err := http.NewRequest(http.MethodGet, *d.SourceBaseURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request to get %s: %w", app, err)
+	url := ""
+	if d.SourceBaseURL != nil {
+		url = *d.SourceBaseURL
 	}
-	res, err := http.DefaultClient.Do(req)
+
+	client := d.retryClient
+	if client == nil {
+		client = newDocRetryClient()
+	}
+
+	req, err := retryablehttp.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("failed to make request to %s: %w", app, err)
+		return fmt.Errorf("failed to create request to %s %q: %w", app, url, err)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to fetch %s %q: %w", app, url, err)
 	}
 	defer func() {
-		if err := res.Body.Close(); err != nil {
-			log.Warnf("failed to close response body from %s: %v", app, err)
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			log.Warnf("failed to close response body from %s %q: %v", app, url, closeErr)
 		}
 	}()
 
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("unexpected HTTP status code to %s", app)
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return fmt.Errorf("unexpected HTTP status code %d to %s %q", resp.StatusCode, app, url)
 	}
 
-	resBody, err := io.ReadAll(res.Body)
+	// Body read failures after 200 OK are not retried — the HTTP request
+	// already succeeded so retryablehttp won't trigger. Graceful degradation
+	// in the caller handles these as doc-unavailable.
+	resBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return fmt.Errorf("failed to read response body for %s: %w", app, err)
+		return fmt.Errorf("failed to read response body for %s %q: %w", app, url, err)
 	}
 	str := string(resBody)
 	d.Raw = &str
@@ -93,6 +158,10 @@ func (d *TestDocumentation) BuildIndex() error {
 				log.Debugf("Error BuildIndex(): unable to build documentation index for line: %s", line)
 			}
 			testName := testArr[1]
+			if number < 3 {
+				log.Debugf("BuildIndex(): skipping malformed documentation line %d: %s", number, line)
+				continue
+			}
 			d.Tests[testName] = &TestDocumentationItem{
 				Name: testName,
 				// The test reference/section are defined in the third line before the name definition.
