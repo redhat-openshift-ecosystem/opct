@@ -5,16 +5,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
+	"sync"
 	"time"
 
 	configv1 "github.com/openshift/api/config/v1"
 	operatorv1 "github.com/openshift/api/operator/v1"
 	coclient "github.com/openshift/client-go/config/clientset/versioned"
 	irclient "github.com/openshift/client-go/imageregistry/clientset/versioned"
+	opclient "github.com/openshift/client-go/operator/clientset/versioned"
 	"github.com/redhat-openshift-ecosystem/opct/internal/opct/plugin"
 	"github.com/redhat-openshift-ecosystem/opct/pkg/version"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/vmware-tanzu/sonobuoy/pkg/buildinfo"
 	sonobuoyclient "github.com/vmware-tanzu/sonobuoy/pkg/client"
 	"github.com/vmware-tanzu/sonobuoy/pkg/config"
@@ -54,6 +58,20 @@ type RunOptions struct {
 	watch        bool
 	mode         string
 	upgradeImage string
+
+	// testProvider is the openshift-tests --provider configuration resolved
+	// from the cluster before any resource is created; exposed to the plugins
+	// via the plugins-config ConfigMap.
+	testProvider string
+
+	// extensionsPayloadImage is a release payload image reachable from the
+	// target cluster (e.g. a mirror registry on a disconnected installation).
+	// openshift-tests extracts external test binaries from the payload
+	// referenced by ClusterVersion, which is unreachable on disconnected
+	// clusters; this override redirects that extraction. Exposed to the
+	// tests containers as EXTENSIONS_PAYLOAD_OVERRIDE via the plugins-config
+	// ConfigMap.
+	extensionsPayloadImage string
 
 	// Pre-run validation retry/timeout configuration
 	validationTimeout       int
@@ -101,6 +119,22 @@ func newRunOptions() *RunOptions {
 	}
 }
 
+// validateWorkflow checks the workflow selection and its required inputs.
+func (r *RunOptions) validateWorkflow() error {
+	switch r.mode {
+	case plugin.WorkflowRegular, plugin.WorkflowUpgrade, plugin.WorkflowDisconnected:
+	default:
+		return fmt.Errorf("invalid --workflow %q: choose one: regular, upgrade, disconnected", r.mode)
+	}
+	if r.mode == plugin.WorkflowDisconnected && r.imageRepository == "" {
+		return fmt.Errorf("--workflow=disconnected requires --image-repository with the disconnected mirror registry, see the disconnected installation guide")
+	}
+	if r.mode != plugin.WorkflowDisconnected && r.extensionsPayloadImage != "" {
+		return fmt.Errorf("--extensions-payload-image is only supported with --workflow=disconnected")
+	}
+	return nil
+}
+
 func hideOptionalFlags(cmd *cobra.Command, flag string) {
 	err := cmd.Flags().MarkHidden(flag)
 	if err != nil {
@@ -122,6 +156,27 @@ func NewCmdRun() *cobra.Command {
 			cli, err = client.NewClient()
 			if err != nil {
 				log.WithError(err).Error("pre-run failed when creating clients")
+				return err
+			}
+
+			// Validate the workflow selection and its required inputs (OPCT-512).
+			if err := o.validateWorkflow(); err != nil {
+				return err
+			}
+
+			// Resolve the openshift-tests provider configuration before any
+			// resource is created, so a failed lookup (fatal in the
+			// disconnected workflow) leaves no partial state behind.
+			if err := o.resolveProviderConfig(cli); err != nil {
+				return err
+			}
+
+			// Resolve the extensions payload image: use the explicit flag, or
+			// auto-discover it from the cluster's image content sources when
+			// running disconnected without the flag. Fatal in the disconnected
+			// workflow: without a reachable payload the openshift-tests
+			// dry-run fails with a confusing error after the run starts.
+			if err := o.resolveExtensionsPayloadImage(cli); err != nil {
 				return err
 			}
 
@@ -186,9 +241,10 @@ func NewCmdRun() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&o.mode, "mode", defaultRunMode, "Run mode: Availble: regular, upgrade")
+	cmd.Flags().StringVar(&o.mode, "workflow", defaultRunMode, "Workflow. Choose one: regular, upgrade, disconnected")
 	cmd.Flags().StringVar(&o.upgradeImage, "upgrade-to-image", defaultUpgradeImage, "Target OpenShift Release Image. Example: oc adm release info 4.11.18 -o jsonpath={.image}")
-	cmd.Flags().StringVar(&o.imageRepository, "image-repository", "", "Image repository containing required images test environment. Example: --mirror-repository mirror.repository.net/opct")
+	cmd.Flags().StringVar(&o.imageRepository, "image-repository", "", "Image repository containing required images test environment. Example: --mirror-repository mirror.registry.net/opct")
+	cmd.Flags().StringVar(&o.extensionsPayloadImage, "extensions-payload-image", "", "Release payload image reachable from the target cluster, used by openshift-tests to extract external test binaries. Auto-discovered from the cluster's image content sources when running disconnected; set explicitly to override, e.g. --extensions-payload-image mirror.registry.net/openshift-release-dev/ocp-v5.0-art-dev:4.19.0-x86_64")
 
 	cmd.Flags().IntVar(&o.timeout, "timeout", defaultRunTimeoutSeconds, "Execution timeout in seconds")
 	cmd.Flags().BoolVarP(&o.watch, "watch", "w", defaultRunWatchFlag, "Keep watch status after running")
@@ -233,6 +289,23 @@ func NewCmdRun() *cobra.Command {
 	hideOptionalFlags(cmd, "collector-image")
 	hideOptionalFlags(cmd, "must-gather-monitoring-image")
 	hideOptionalFlags(cmd, "openshift-tests-image")
+	// Auto-resolved from the cluster's image content sources; use this flag
+	// only when auto-discovery cannot find the mirrored payload.
+	hideOptionalFlags(cmd, "extensions-payload-image")
+
+	// Alias flags
+	// The normalize function runs for every flag lookup, so the deprecation
+	// warning is emitted at most once per invocation.
+	var warnModeDeprecated sync.Once
+	cmd.Flags().SetNormalizeFunc(func(f *pflag.FlagSet, name string) pflag.NormalizedName {
+		if name == "mode" {
+			name = "workflow"
+			warnModeDeprecated.Do(func() {
+				log.Warn("--mode is deprecated and will be removed soon, use --workflow instead")
+			})
+		}
+		return pflag.NormalizedName(name)
+	})
 
 	return cmd
 }
@@ -367,7 +440,6 @@ func (r *RunOptions) PreRunSetup(kclient kubernetes.Interface) error {
 	// Create the Deployment of dedicated-e2e-controller.
 	// The controller watches for new pods failed to schedule, and apply
 	// tolerations.
-	// TODO(mtulio): change the image registry to dynamic to support disconnected setup.
 	if r.dedicated {
 		deployment := &appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{
@@ -393,7 +465,7 @@ func (r *RunOptions) PreRunSetup(kclient kubernetes.Interface) error {
 						Containers: []v1.Container{
 							{
 								Name:            "controller",
-								Image:           pkg.ControllerImage,
+								Image:           r.controllerImage(),
 								ImagePullPolicy: v1.PullAlways,
 								Command: []string{
 									"opct",
@@ -426,6 +498,17 @@ func (r *RunOptions) PreRunSetup(kclient kubernetes.Interface) error {
 	return nil
 }
 
+// controllerImage returns the image for the dedicated-e2e-controller
+// deployment. With a custom image repository (disconnected installations)
+// the default quay.io image is unreachable, so the CLI image mirrored into
+// the repository is used instead, tagged with the running CLI version.
+func (r *RunOptions) controllerImage() string {
+	if r.imageRepository == "" {
+		return pkg.ControllerImage
+	}
+	return fmt.Sprintf("%s/opct:%s", r.imageRepository, version.Version.Version)
+}
+
 // createConfigMap generic way to create the configMap on the certification namespace.
 func (r *RunOptions) createConfigMap(kclient kubernetes.Interface, cm *v1.ConfigMap) error {
 	_, err := kclient.CoreV1().ConfigMaps(pkg.CertificationNamespace).Create(context.TODO(), cm, metav1.CreateOptions{})
@@ -433,6 +516,235 @@ func (r *RunOptions) createConfigMap(kclient kubernetes.Interface, cm *v1.Config
 		return err
 	}
 	return nil
+}
+
+// resolveProviderConfig resolves the openshift-tests provider configuration
+// for the target cluster and stores it for the plugins-config ConfigMap. It
+// runs in the pre-run phase, before any resource is created, so a failed
+// lookup leaves no partial state behind. In the disconnected workflow the
+// lookup is fatal: the disconnected flag can only be delivered through the
+// provider configuration, and without it tests tagged
+// [Skipped:Disconnected] would silently run and fail on an offline cluster.
+// Other workflows keep the warning-only fallback, where the provider flag is
+// an optimization and openshift-tests auto-discovery suffices.
+func (r *RunOptions) resolveProviderConfig(cli *client.Client) error {
+	testProvider, err := r.resolveTestProvider(cli)
+	if err != nil {
+		if r.mode == plugin.WorkflowDisconnected {
+			return fmt.Errorf("resolving provider configuration for disconnected workflow: %w", err)
+		}
+		log.Warnf("unable to resolve the openshift-tests provider configuration: %v", err)
+		return nil
+	}
+	r.testProvider = testProvider
+	return nil
+}
+
+// resolveTestProvider returns the openshift-tests --provider configuration
+// for the target cluster and workflow. See providerJSONForPlatform.
+func (r *RunOptions) resolveTestProvider(cli *client.Client) (string, error) {
+	oc, err := coclient.NewForConfig(cli.RestConfig)
+	if err != nil {
+		return "", fmt.Errorf("creating config client: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	infra, err := oc.ConfigV1().Infrastructures().Get(ctx, "cluster", metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("reading infrastructure cluster: %w", err)
+	}
+	// Prefer status.platformStatus.type, falling back to spec.platformSpec.type
+	// when status is not yet populated.
+	platform := ""
+	if infra.Status.PlatformStatus != nil {
+		platform = string(infra.Status.PlatformStatus.Type)
+	}
+	if platform == "" {
+		platform = string(infra.Spec.PlatformSpec.Type)
+	}
+
+	return providerJSONForPlatform(platform, r.mode), nil
+}
+
+// providerJSONForPlatform returns the openshift-tests --provider JSON for the
+// given infrastructure platform and workflow mode.
+//
+// Platform External always returns an explicit provider, so tests configured
+// to skip on that platform are ignored instead of scheduled as known failures
+// (OPCT-357). Platform None returns the skeleton provider that auto-discovery
+// resolves it to, but only in the disconnected workflow, which needs a
+// provider JSON as the vehicle for the flag; connected runs keep relying on
+// auto-discovery.
+//
+// Disconnected validation is supported on External and None only, so every
+// other platform returns an empty string and is left to auto-discovery. The
+// disconnected workflow still runs there, with a warning that the
+// [Skipped:Disconnected] tests are not filtered.
+func providerJSONForPlatform(platform, mode string) string {
+	disconnected := mode == plugin.WorkflowDisconnected
+
+	var provider string
+	switch {
+	case strings.EqualFold(platform, "external"):
+		provider = `{"type":"external"}`
+	case disconnected && (platform == "" || strings.EqualFold(platform, "none")):
+		provider = `{"type":"skeleton"}`
+	default:
+		if disconnected {
+			log.Warnf("disconnected workflow on platform %q: openshift-tests auto-discovers the provider on this platform, so tests tagged [Skipped:Disconnected] will not be filtered", platform)
+		}
+		return ""
+	}
+
+	if disconnected {
+		provider = withDisconnectedFlag(provider)
+	}
+	return provider
+}
+
+// withDisconnectedFlag returns providerJSON with Disconnected set to true.
+// A config that already carries the flag is returned unchanged.
+func withDisconnectedFlag(providerJSON string) string {
+	cfg := map[string]interface{}{}
+	if err := json.Unmarshal([]byte(providerJSON), &cfg); err != nil {
+		return providerJSON
+	}
+	if disconnected, ok := cfg["Disconnected"].(bool); ok && disconnected {
+		return providerJSON
+	}
+	cfg["Disconnected"] = true
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return providerJSON
+	}
+	return string(out)
+}
+
+// resolveExtensionsPayloadImage resolves the release payload image used by
+// openshift-tests to extract external test binaries. An explicit
+// --extensions-payload-image flag always wins. Without the flag, the
+// disconnected workflow auto-discovers the mirrored payload by reading the
+// cluster's desired release image and rewriting it through the cluster's
+// image content source policies (ImageDigestMirrorSet / ImageContentSourcePolicy).
+//
+// Fatal in the disconnected workflow: without a reachable payload the
+// openshift-tests dry-run fails with a confusing timeout error after the
+// run starts. Failing here with a clear message is better UX than letting
+// the run proceed and die later. Other workflows are unaffected (the flag
+// is rejected by validateWorkflow outside disconnected mode).
+func (r *RunOptions) resolveExtensionsPayloadImage(cli *client.Client) error {
+	if len(r.extensionsPayloadImage) > 0 {
+		log.Debugf("extensions payload image: using explicit flag value %s", r.extensionsPayloadImage)
+		return nil
+	}
+	if r.mode != plugin.WorkflowDisconnected {
+		return nil
+	}
+
+	oc, err := coclient.NewForConfig(cli.RestConfig)
+	if err != nil {
+		return fmt.Errorf("resolving extensions payload image: unable to create config client: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Read the cluster's desired release image (points at the upstream
+	// registry, e.g. quay.io/openshift-release-dev/ocp-v5.0-art-dev@sha256:...).
+	cv, err := oc.ConfigV1().ClusterVersions().Get(ctx, "version", metav1.GetOptions{})
+	if err != nil {
+		log.Warnf("unable to read ClusterVersion for extensions payload image discovery: %v", err)
+		return fmt.Errorf("--extensions-payload-image is required: unable to auto-discover the release payload (reading ClusterVersion: %w)", err)
+	}
+	desiredImage := cv.Status.Desired.Image
+	desiredVersion := cv.Status.Desired.Version
+	if desiredImage == "" || desiredVersion == "" {
+		log.Warn("extensions payload image discovery: ClusterVersion has no desired image or version")
+		return fmt.Errorf("--extensions-payload-image is required: unable to auto-discover the release payload (ClusterVersion has no desired image or version)")
+	}
+
+	// Collect all mirror mappings from ImageDigestMirrorSets (4.12+) and
+	// ImageContentSourcePolicies (legacy, operator/v1alpha1).
+	var mappings []mirrorMapping
+
+	idmsList, err := oc.ConfigV1().ImageDigestMirrorSets().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		log.Debugf("ImageDigestMirrorSets not available: %v", err)
+	} else {
+		for _, idms := range idmsList.Items {
+			for _, m := range idms.Spec.ImageDigestMirrors {
+				for _, mirror := range m.Mirrors {
+					mappings = append(mappings, mirrorMapping{source: m.Source, mirror: string(mirror)})
+				}
+			}
+		}
+	}
+
+	// ICSP lives in operator/v1alpha1, not in the config clientset.
+	opClient, err := opclient.NewForConfig(cli.RestConfig)
+	if err != nil {
+		log.Debugf("unable to create operator client for ICSP discovery: %v", err)
+	} else {
+		icspList, err := opClient.OperatorV1alpha1().ImageContentSourcePolicies().List(ctx, metav1.ListOptions{})
+		if err != nil {
+			log.Debugf("ImageContentSourcePolicies not available: %v", err)
+		} else {
+			for _, icsp := range icspList.Items {
+				for _, m := range icsp.Spec.RepositoryDigestMirrors {
+					for _, mirror := range m.Mirrors {
+						mappings = append(mappings, mirrorMapping{source: m.Source, mirror: mirror})
+					}
+				}
+			}
+		}
+	}
+
+	if len(mappings) == 0 {
+		return fmt.Errorf("--extensions-payload-image is required: no image content sources (ImageDigestMirrorSet/ImageContentSourcePolicy) found on the cluster")
+	}
+
+	r.extensionsPayloadImage = rewritePullspecThroughMirrors(desiredImage, desiredVersion, mappings)
+
+	if r.extensionsPayloadImage == "" {
+		return fmt.Errorf("--extensions-payload-image is required: unable to auto-discover a mirrored payload for %s (desired release %s)", desiredImage, desiredVersion)
+	}
+	log.Infof("Auto-discovered extensions payload image: %s", r.extensionsPayloadImage)
+	return nil
+}
+
+// mirrorMapping pairs an ICSP/IDMS source repository with one of its mirrors.
+type mirrorMapping struct {
+	source string
+	mirror string
+}
+
+// rewritePullspecThroughMirrors rewrites a release payload pullspec through
+// the cluster's image content source mappings. The desired image's repository
+// is matched against the source prefixes (longest match wins), the matched
+// prefix is replaced with the mirror, and the result is tagged with the
+// release version (digest references are unreliable across registries,
+// see openshift/oc#1331). Returns an empty string when no mapping matches.
+func rewritePullspecThroughMirrors(desiredImage, desiredVersion string, mappings []mirrorMapping) string {
+	// Strip the digest or tag to get the bare repository.
+	repo := desiredImage
+	if idx := strings.Index(repo, "@"); idx >= 0 {
+		repo = repo[:idx]
+	}
+	if idx := strings.LastIndex(repo, ":"); idx >= 0 && !strings.Contains(repo[idx:], "/") {
+		repo = repo[:idx]
+	}
+
+	rewritten := ""
+	bestMatch := ""
+	for _, m := range mappings {
+		if strings.HasPrefix(repo, m.source) && len(m.source) > len(bestMatch) {
+			bestMatch = m.source
+			rewritten = m.mirror + repo[len(m.source):]
+		}
+	}
+	if rewritten == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s:%s", rewritten, desiredVersion)
 }
 
 // Run setup and provision the certification environment.
@@ -506,6 +818,24 @@ func (r *RunOptions) Run(cli *client.Client) error {
 	}
 	if len(r.imageRepository) > 0 {
 		configPlugins.Data["mirror-registry"] = r.imageRepository
+	}
+	// OPCT-512: expose the openshift-tests provider configuration to the
+	// plugins via the plugins-config ConfigMap. The plugins read it as the
+	// TEST_PROVIDER environment variable to render the --provider flag on the
+	// run command, and openshift-tests itself uses the same variable as the
+	// default for --provider, which keeps the dry-run suite inventory
+	// consistent with the executed command. Resolved in the pre-run phase,
+	// before any resource is created.
+	if len(r.testProvider) > 0 {
+		configPlugins.Data["test-provider"] = r.testProvider
+		log.Infof("Setting openshift-tests provider configuration: %s", r.testProvider)
+	}
+	// Release payload image for openshift-tests external-binary extraction. On
+	// disconnected clusters the payload referenced by ClusterVersion is
+	// unreachable, so the extraction must be redirected to a mirror.
+	if len(r.extensionsPayloadImage) > 0 {
+		configPlugins.Data["extensions-payload-image"] = r.extensionsPayloadImage
+		log.Infof("Setting openshift-tests extensions payload image: %s", r.extensionsPayloadImage)
 	}
 	configPlugins.Data["suiteNameKubernetesConformance"] = suiteNameKubernetesConformance
 	log.Debugf("Setting configMapData[suiteNameKubernetesConformance] to %s", suiteNameKubernetesConformance)

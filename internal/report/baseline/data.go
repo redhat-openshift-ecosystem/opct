@@ -100,12 +100,12 @@ func (bd *BaselineData) GetWorkflow() (string, bool) {
 	return s, true
 }
 
-// IsCanonicalWorkflow returns true when wf is one of the two recognized
-// workflow identifiers ("regular" or "upgrade"). Non-canonical values
-// (empty, "IfNotPresent", malformed strings, etc.) return false and MUST
-// NOT be treated as authorized workflow matches.
+// IsCanonicalWorkflow returns true when wf is one of the three recognized
+// workflow identifiers ("regular", "upgrade", or "disconnected").
+// Non-canonical values (empty, "IfNotPresent", malformed strings, etc.)
+// return false and MUST NOT be treated as authorized workflow matches.
 func IsCanonicalWorkflow(wf string) bool {
-	return wf == "regular" || wf == "upgrade"
+	return wf == "regular" || wf == "upgrade" || wf == "disconnected"
 }
 
 // InferWorkflow attempts to positively determine the workflow from all
