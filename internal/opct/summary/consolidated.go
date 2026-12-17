@@ -4,11 +4,13 @@ package summary
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	log "github.com/sirupsen/logrus"
 
@@ -37,6 +39,21 @@ type ConsolidatedSummary struct {
 	// testBaselineURL overrides the baseline API URL for testing.
 	// Zero value uses the production default. Set by tests only.
 	testBaselineURL string
+
+	// testDocSourceOverride allows tests to override the documentation source
+	// URL for a given plugin without making external network calls. If non-nil
+	// and returns ok==true, its URLs are used for that plugin.
+	testDocSourceOverride func(pluginName string) (userURL, sourceURL string, ok bool)
+}
+
+// SetDocSourceOverride sets the documentation source override for tests.
+func (cs *ConsolidatedSummary) SetDocSourceOverride(fn func(pluginName string) (string, string, bool)) {
+	cs.testDocSourceOverride = fn
+}
+
+// BuildDocumentationPublic exposes buildDocumentation for tests in other packages.
+func (cs *ConsolidatedSummary) BuildDocumentationPublic() error {
+	return cs.buildDocumentation()
 }
 
 type ConsolidatedSummaryInput struct {
@@ -516,10 +533,7 @@ func (cs *ConsolidatedSummary) applyFilterBaselineAPIForPlugin(pluginName string
 	// OPCT_DISABLE_EXP_BASELINE_API can be set to use the local file.
 	// Default method is to use the API to get the baseline.
 
-	skipFilter := false
-	if os.Getenv("OPCT_DISABLE_FILTER_BASELINE") == "1" {
-		skipFilter = true
-	}
+	skipFilter := os.Getenv("OPCT_DISABLE_FILTER_BASELINE") == "1"
 
 	doneFilter := func() {
 		log.Debugf("Filter (BaselineAPI) results: plugin=%s in=filter(%d) inApi=(%d) out=filter(%d) excluded(%d)",
@@ -1029,16 +1043,14 @@ func (cs *ConsolidatedSummary) SaveResults(path string) error {
 }
 
 // writeFileTestList saves the list of test names to a new text file
-func writeFileTestList(filename string, data []string) error {
+func writeFileTestList(filename string, data []string) (err error) {
 	fd, err := os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		log.Fatalf("failed creating file: %s", err)
 	}
-	defer fd.Close()
+	defer closeWrittenFile(fd, &err)
 
 	writer := bufio.NewWriter(fd)
-	defer writer.Flush()
-
 	for _, line := range data {
 		_, err = writer.WriteString(line + "\n")
 		if err != nil {
@@ -1046,6 +1058,9 @@ func writeFileTestList(filename string, data []string) error {
 		}
 	}
 
+	if err = writer.Flush(); err != nil {
+		return fmt.Errorf("failed to flush file %s: %w", filename, err)
+	}
 	return nil
 }
 
@@ -1072,22 +1087,32 @@ func extractSaveTestErrors(prefix string, items plugin.Tests, failures []string)
 }
 
 // writeErrorToFile save the entire buffer to individual file.
-func writeErrorToFile(file, data string) error {
+func writeErrorToFile(file, data string) (err error) {
 	fd, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		log.Fatalf("failed creating file: %s", err)
 	}
-	defer fd.Close()
+	defer closeWrittenFile(fd, &err)
 
 	writer := bufio.NewWriter(fd)
-	defer writer.Flush()
-
 	_, err = writer.WriteString(data)
 	if err != nil {
 		return err
 	}
 
+	if err = writer.Flush(); err != nil {
+		return fmt.Errorf("failed to flush file %s: %w", file, err)
+	}
 	return nil
+}
+
+// closeWrittenFile closes a file that has been written to, reporting the
+// close error through errp when no earlier error was returned. A failed close
+// can mean buffered data was not persisted, so it must not be ignored.
+func closeWrittenFile(fd *os.File, errp *error) {
+	if cerr := fd.Close(); cerr != nil && *errp == nil {
+		*errp = fmt.Errorf("failed to close file %s: %w", fd.Name(), cerr)
+	}
 }
 
 // createDir checks if the directory exists, if not creates it, otherwise log and return error
@@ -1108,19 +1133,25 @@ func createDir(path string, ignoreexisting bool) error {
 	return nil
 }
 
-// applyFilterFlaky process the FailedFilterSuite for each plugin, **excluding** failures from
-// baseline test.
+// docPhaseTimeout caps the total wall time for fetching documentation across
+// all plugins (3 plugins × 3 attempts × 10s per-request = 90s worst case,
+// rounded up with margin for backoff waits).
+const docPhaseTimeout = 120 * time.Second
+
 func (cs *ConsolidatedSummary) buildDocumentation() error {
-	err := cs.buildDocumentationForPlugin(plugin.PluginNameOpenShiftUpgrade)
+	ctx, cancel := context.WithTimeout(context.Background(), docPhaseTimeout)
+	defer cancel()
+
+	err := cs.buildDocumentationForPlugin(ctx, plugin.PluginNameOpenShiftUpgrade)
 	if err != nil {
 		return err
 	}
-	err = cs.buildDocumentationForPlugin(plugin.PluginNameKubernetesConformance)
+	err = cs.buildDocumentationForPlugin(ctx, plugin.PluginNameKubernetesConformance)
 	if err != nil {
 		return err
 	}
 
-	err = cs.buildDocumentationForPlugin(plugin.PluginNameOpenShiftConformance)
+	err = cs.buildDocumentationForPlugin(ctx, plugin.PluginNameOpenShiftConformance)
 	if err != nil {
 		return err
 	}
@@ -1129,7 +1160,7 @@ func (cs *ConsolidatedSummary) buildDocumentation() error {
 }
 
 // buildDocumentationForPlugin builds the documentation for the test failure for each plugin.
-func (cs *ConsolidatedSummary) buildDocumentationForPlugin(pluginName string) error {
+func (cs *ConsolidatedSummary) buildDocumentationForPlugin(ctx context.Context, pluginName string) error {
 	var (
 		ps               *plugin.OPCTPluginSummary
 		version          string
@@ -1172,16 +1203,25 @@ func (cs *ConsolidatedSummary) buildDocumentationForPlugin(pluginName string) er
 		return nil
 	}
 
+	// Allow tests to override doc URLs to a local httptest server.
+	if cs.testDocSourceOverride != nil {
+		if u, s, ok := cs.testDocSourceOverride(pluginName); ok {
+			docUserBaseURL = u
+			docSourceBaseURL = s
+		}
+	}
+
 	if ps.Documentation == nil {
-		ps.Documentation = plugin.NewTestDocumentation(docUserBaseURL, docSourceBaseURL)
-		err := ps.Documentation.Load()
-		if err != nil {
-			return err
+		doc := plugin.NewTestDocumentation(docUserBaseURL, docSourceBaseURL)
+		if err := doc.Load(ctx); err != nil {
+			log.Warnf("skipping documentation for plugin %q: failed to load test documentation from %q: %v", pluginName, docSourceBaseURL, err)
+			return nil
 		}
-		err = ps.Documentation.BuildIndex()
-		if err != nil {
-			return err
+		if err := doc.BuildIndex(); err != nil {
+			log.Warnf("skipping documentation for plugin %q: failed to build documentation index from %q: %v", pluginName, docSourceBaseURL, err)
+			return nil
 		}
+		ps.Documentation = doc
 	}
 
 	for _, test := range ps.Tests {
