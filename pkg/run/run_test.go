@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/redhat-openshift-ecosystem/opct/internal/opct/plugin"
+	"github.com/redhat-openshift-ecosystem/opct/pkg"
 )
 
 func TestUnsupportedSkipChecksAlias(t *testing.T) {
@@ -180,6 +181,41 @@ func TestWithDisconnectedFlag(t *testing.T) {
 			got := withDisconnectedFlag(tc.provider)
 			if got != tc.wantOutput {
 				t.Errorf("withDisconnectedFlag(%q) = %q, want %q", tc.provider, got, tc.wantOutput)
+			}
+		})
+	}
+}
+
+// TestControllerImage covers the dedicated-e2e-controller image resolution.
+// In a disconnected run the quay.io image is unreachable, so the image
+// mirrored into --image-repository must be used instead.
+func TestControllerImage(t *testing.T) {
+	tests := []struct {
+		name   string
+		mirror string
+		want   string
+	}{
+		{
+			name: "no mirror uses the default quay.io image",
+			want: "quay.io/opct/" + pkg.ControllerImage,
+		},
+		{
+			name:   "mirror replaces the image repository",
+			mirror: "registry.example.io:5000",
+			want:   "registry.example.io:5000/" + pkg.ControllerImage,
+		},
+		{
+			name:   "mirror with a path keeps the path",
+			mirror: "registry.example.io:5000/mirror/opct",
+			want:   "registry.example.io:5000/mirror/opct/" + pkg.ControllerImage,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &RunOptions{imageRepository: tc.mirror}
+			if got := r.controllerImage(); got != tc.want {
+				t.Errorf("controllerImage(mirror=%q) = %q, want %q", tc.mirror, got, tc.want)
 			}
 		})
 	}
