@@ -35,6 +35,15 @@ TARGET_REPO=target-registry.net/opct
 ./opct get images --to-repository ${TARGET_REPO} >> images-to-mirror
 ~~~
 
+2. If you are running v0.7.0-rc.1 or earlier, `opct get images` does not list the OPCT dedicated controller image — mirror it manually as well. See [OPCT-520](https://redhat.atlassian.net/browse/OPCT-520) for more information:
+
+> Replace `<version>` to the value of OPCT CLI version you are using (`opct version`)
+
+~~~sh
+echo "quay.io/opct/opct:<version> ${TARGET_REPO}/opct:<version>" >> images-to-mirror
+~~~
+
+
 ### Mirror the images
 
 1. Mirror the images to the disconnected mirror registry:
