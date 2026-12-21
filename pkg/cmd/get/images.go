@@ -27,7 +27,7 @@ func init() {
 func generateImage(repo, name string) string {
 	if options.ToRepository == "" {
 		return fmt.Sprintf("%s/%s", repo, name)
-	} else {
+	} else { // override container repo/path
 		from := fmt.Sprintf("%s/%s", repo, name)
 		to := fmt.Sprintf("%s/%s", options.ToRepository, name)
 		return fmt.Sprintf("%s %s", from, to)
@@ -37,10 +37,13 @@ func generateImage(repo, name string) string {
 func runGetImages(cmd *cobra.Command, args []string) {
 	images := []string{}
 
+	// OPCT CLI/Dedicated controller
+	images = append(images, generateImage(pkg.DefaultToolsRepository, pkg.ControllerImage))
+
 	// Sonobuoy
 	images = append(images, generateImage(pkg.DefaultToolsRepository, pkg.SonobuoyImage))
 
-	// Plugins
+	// OPCT Plugins
 	images = append(images, generateImage(pkg.DefaultToolsRepository, pkg.PluginsImage))
 	images = append(images, generateImage(pkg.DefaultToolsRepository, pkg.CollectorImage))
 	images = append(images, generateImage(pkg.DefaultToolsRepository, pkg.MustGatherMonitoringImage))

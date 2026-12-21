@@ -19,7 +19,7 @@ const (
 	SonobuoyLabelComponentName     = "component"
 	SonobuoyLabelComponentValue    = "sonobuoy"
 	DefaultToolsRepository         = "quay.io/opct"
-	ControllerImage                = "quay.io/opct/opct:latest"
+	ControllerImage                = "opct:latest"
 	PluginsImage                   = "plugin-openshift-tests:latest"
 	CollectorImage                 = "plugin-artifacts-collector:latest"
 	MustGatherMonitoringImage      = "must-gather-monitoring:latest"
@@ -58,4 +58,11 @@ func GetCollectorImage() string {
 
 func GetMustGatherMonitoring() string {
 	return fmt.Sprintf("%s/%s", DefaultToolsRepository, MustGatherMonitoringImage)
+}
+
+func GetControllerImage(registry string) string {
+	if len(registry) > 0 {
+		return fmt.Sprintf("%s/%s", registry, ControllerImage)
+	}
+	return fmt.Sprintf("%s/%s", DefaultToolsRepository, ControllerImage)
 }

@@ -503,10 +503,7 @@ func (r *RunOptions) PreRunSetup(kclient kubernetes.Interface) error {
 // the default quay.io image is unreachable, so the CLI image mirrored into
 // the repository is used instead, tagged with the running CLI version.
 func (r *RunOptions) controllerImage() string {
-	if r.imageRepository == "" {
-		return pkg.ControllerImage
-	}
-	return fmt.Sprintf("%s/opct:%s", r.imageRepository, version.Version.Version)
+	return pkg.GetControllerImage(r.imageRepository)
 }
 
 // createConfigMap generic way to create the configMap on the certification namespace.
