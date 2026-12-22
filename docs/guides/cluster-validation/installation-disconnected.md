@@ -52,6 +52,44 @@ echo "quay.io/opct/opct:<version> ${TARGET_REPO}/opct:<version>" >> images-to-mi
 oc image mirror -a ${PULL_SECRET} -f images-to-mirror
 ~~~
 
+### Mirror the upgrade target payload
+
+To upgrade a disconnected cluster, the upgrade target release payload must
+also be mirrored to a registry reachable from the cluster:
+
+~~~sh
+TARGET_RELEASE=<target-release-pullspec>
+TARGET_VERSION=$(oc adm release info -a "${PULL_SECRET}" "${TARGET_RELEASE}" -o jsonpath='{.metadata.version}')
+oc adm release mirror -a ${PULL_SECRET} \
+    --from="${TARGET_RELEASE}" \
+    --to-release-image="${TARGET_REPO}/release:${TARGET_VERSION}" \
+    --to="${TARGET_REPO}/release"
+~~~
+
+Apply the image content sources printed by the command to the cluster, so
+nodes can pull the target payload images through the mirror.
+
+When running OPCT in upgrade mode, point the upgrade at the mirrored
+payload — the plugin reads the mirrored payload to locate the external
+test binaries automatically:
+
+~~~sh
+opct run --workflow=upgrade \
+    --image-repository="${TARGET_REPO}" \
+    --upgrade-to-image="${TARGET_REPO}/release:${TARGET_VERSION}"
+~~~
+
+If the upgrade target is not reachable from the cluster, OPCT fails fast
+with an actionable message instead of timing out during the test binary
+extraction.
+
+## Generating the Report
+
+Run `opct report` from a machine with internet access. It fetches the
+test documentation and the baseline used to filter known failures; on a
+disconnected machine both are skipped, so the report lists failures that
+a connected run would exclude. The report itself is still generated.
+
 ## Preparing Your Cluster
 
 - The Insights operator must be disabled prior to running tests. See [Disabling insights operator][disable-insights]
