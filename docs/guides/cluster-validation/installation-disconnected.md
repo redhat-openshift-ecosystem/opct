@@ -83,6 +83,13 @@ If the upgrade target is not reachable from the cluster, OPCT fails fast
 with an actionable message instead of timing out during the test binary
 extraction.
 
+## Generating the Report
+
+Run `opct report` from a machine with internet access. It fetches the
+test documentation and the baseline used to filter known failures; on a
+disconnected machine both are skipped, so the report lists failures that
+a connected run would exclude. The report itself is still generated.
+
 ## Preparing Your Cluster
 
 - The Insights operator must be disabled prior to running tests. See [Disabling insights operator][disable-insights]
