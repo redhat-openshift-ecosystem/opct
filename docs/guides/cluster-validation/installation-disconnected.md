@@ -59,7 +59,7 @@ also be mirrored to a registry reachable from the cluster:
 
 ~~~sh
 TARGET_RELEASE=<target-release-pullspec>
-TARGET_VERSION=$(oc adm release info "${TARGET_RELEASE}" -o jsonpath='{.metadata.version}')
+TARGET_VERSION=$(oc adm release info -a "${PULL_SECRET}" "${TARGET_RELEASE}" -o jsonpath='{.metadata.version}')
 oc adm release mirror -a ${PULL_SECRET} \
     --from="${TARGET_RELEASE}" \
     --to-release-image="${TARGET_REPO}/release:${TARGET_VERSION}" \
@@ -74,7 +74,9 @@ payload — the plugin reads the mirrored payload to locate the external
 test binaries automatically:
 
 ~~~sh
-opct run --mode=upgrade --upgrade-to-image="${TARGET_REPO}/release:${TARGET_VERSION}"
+opct run --workflow=upgrade \
+    --image-repository="${TARGET_REPO}" \
+    --upgrade-to-image="${TARGET_REPO}/release:${TARGET_VERSION}"
 ~~~
 
 If the upgrade target is not reachable from the cluster, OPCT fails fast
