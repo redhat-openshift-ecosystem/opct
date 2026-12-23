@@ -201,10 +201,7 @@ func NewCmdRun() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			o.changedImageFlags = make(map[string]bool, len(o.mirroredImages()))
-			for _, img := range o.mirroredImages() {
-				o.changedImageFlags[img.flag] = cmd.Flags().Changed(img.flag)
-			}
+			o.captureChangedImageFlags(cmd.Flags())
 
 			log.Info("Running OPCT...")
 			if err := o.Run(cli); err != nil {
@@ -778,6 +775,16 @@ func (r *RunOptions) mirroredImages() []mirroredImage {
 		{flag: "plugins-image", ref: pkg.PluginsImage, target: &r.PluginsImage},
 		{flag: "collector-image", ref: pkg.CollectorImage, target: &r.CollectorImage},
 		{flag: "must-gather-monitoring-image", ref: pkg.MustGatherMonitoringImage, target: &r.MustGatherMonitoringImage},
+	}
+}
+
+// captureChangedImageFlags records which mirrorable image flags the user set
+// explicitly, so resolveImages can leave those images alone.
+func (r *RunOptions) captureChangedImageFlags(flags *pflag.FlagSet) {
+	images := r.mirroredImages()
+	r.changedImageFlags = make(map[string]bool, len(images))
+	for _, img := range images {
+		r.changedImageFlags[img.flag] = flags.Changed(img.flag)
 	}
 }
 

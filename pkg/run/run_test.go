@@ -296,18 +296,25 @@ func TestImageRepositoryPreservesExplicitFlags(t *testing.T) {
 	}
 }
 
-// TestImageRepositoryCobraChanged verifies that cobra.Command.Flags().Changed()
-// correctly propagates to RunOptions when flags are set explicitly.
+// TestImageRepositoryCobraChanged verifies that the flags the user set
+// explicitly are captured into changedImageFlags, which is what stops
+// --image-repository from overwriting them.
 func TestImageRepositoryCobraChanged(t *testing.T) {
 	cmd := NewCmdRun()
 	if err := cmd.Flags().Set("plugins-image", "custom-registry.io/plugins:v1"); err != nil {
 		t.Fatalf("setting plugins-image: %v", err)
 	}
-	if !cmd.Flags().Changed("plugins-image") {
-		t.Error("plugins-image should be marked as changed after Set()")
+
+	r := &RunOptions{}
+	r.captureChangedImageFlags(cmd.Flags())
+
+	want := map[string]bool{
+		"plugins-image":                true,
+		"collector-image":              false,
+		"must-gather-monitoring-image": false,
 	}
-	if cmd.Flags().Changed("collector-image") {
-		t.Error("collector-image should not be marked as changed when not set")
+	if !reflect.DeepEqual(r.changedImageFlags, want) {
+		t.Errorf("changedImageFlags = %v, want %v", r.changedImageFlags, want)
 	}
 }
 
