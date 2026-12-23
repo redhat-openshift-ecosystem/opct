@@ -37,16 +37,10 @@ func generateImage(repo, name string) string {
 func runGetImages(cmd *cobra.Command, args []string) {
 	images := []string{}
 
-	// OPCT CLI/Dedicated controller
-	images = append(images, generateImage(pkg.DefaultToolsRepository, pkg.ControllerImage))
-
-	// Sonobuoy
-	images = append(images, generateImage(pkg.DefaultToolsRepository, pkg.SonobuoyImage))
-
-	// OPCT Plugins
-	images = append(images, generateImage(pkg.DefaultToolsRepository, pkg.PluginsImage))
-	images = append(images, generateImage(pkg.DefaultToolsRepository, pkg.CollectorImage))
-	images = append(images, generateImage(pkg.DefaultToolsRepository, pkg.MustGatherMonitoringImage))
+	// OPCT CLI/Dedicated controller, Sonobuoy and the OPCT plugins.
+	for _, img := range pkg.MirroredImages() {
+		images = append(images, generateImage(pkg.DefaultToolsRepository, img.Name))
+	}
 
 	// etcdfio
 	img_etcdfio := "quay.io/openshift-scale/etcd-perf:latest"

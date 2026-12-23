@@ -318,14 +318,22 @@ func TestImageRepositoryCobraChanged(t *testing.T) {
 	}
 }
 
-// TestMirroredImagesMatchFlags locks the mirroredImages table to the flags that
-// --image-repository is allowed to rewrite, so a new image cannot be added to
-// the table without a matching flag, and the excluded images stay excluded.
+// TestMirroredImagesMatchFlags keeps run's image table in sync with
+// pkg.MirroredImages, the list `opct get images` tells partners to mirror.
+// Every overridable image there must be wired to a registered flag and a
+// RunOptions field, otherwise --image-repository would silently skip it.
 func TestMirroredImagesMatchFlags(t *testing.T) {
 	cmd := NewCmdRun()
 	r := &RunOptions{}
 
-	got := make([]string, 0, len(r.mirroredImages()))
+	want := []string{}
+	for _, img := range pkg.MirroredImages() {
+		if img.Flag != "" {
+			want = append(want, img.Flag)
+		}
+	}
+
+	got := []string{}
 	for _, img := range r.mirroredImages() {
 		if cmd.Flags().Lookup(img.flag) == nil {
 			t.Errorf("mirroredImages references unregistered flag %q", img.flag)
@@ -336,13 +344,13 @@ func TestMirroredImagesMatchFlags(t *testing.T) {
 		got = append(got, img.flag)
 	}
 
-	want := []string{"plugins-image", "collector-image", "must-gather-monitoring-image"}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("mirroredImages flags = %v, want %v", got, want)
+		t.Errorf("mirroredImages flags = %v, want %v (wire a RunOptions field for the missing ones)", got, want)
 	}
 
-	// Images excluded by design: sonobuoy is version-locked and rejected
-	// alongside --image-repository, the other two are not OPCT-owned images.
+	// Images excluded by design: controller and sonobuoy are resolved
+	// elsewhere and cannot be overridden alongside --image-repository, and
+	// the last two are not OPCT-owned images.
 	for _, flag := range []string{"sonobuoy-image", "openshift-tests-image", "extensions-payload-image"} {
 		for _, img := range r.mirroredImages() {
 			if img.flag == flag {

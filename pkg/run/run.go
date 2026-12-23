@@ -751,31 +751,40 @@ func rewritePullspecThroughMirrors(desiredImage, desiredVersion string, mappings
 	return fmt.Sprintf("%s:%s", rewritten, desiredVersion)
 }
 
-// mirroredImage pairs an image that --image-repository may rewrite with the
-// flag that overrides it.
+// mirroredImage binds an overridable image from pkg.MirroredImages to the
+// RunOptions field holding its resolved pullspec.
 type mirroredImage struct {
 	flag   string
 	ref    string
 	target *string
 }
 
-// mirroredImages lists the OPCT-owned images that --image-repository rewrites
-// and that the user may override individually.
+// mirroredImages are the images that --image-repository rewrites and the user
+// may override individually. The set comes from pkg.MirroredImages, which is
+// shared with `opct get images` so the mirror list and the rewriting cannot
+// drift; this only adds the destination field for each flag.
 //
-// Images deliberately excluded, and why:
-//   - sonobuoy-image: pinned to the embedded sonobuoy library version, so it is
-//     always mirrored and may not be combined with --image-repository (Run()
-//     rejects that combination).
-//   - openshift-tests-image: defaults to the in-cluster registry, not
-//     DefaultToolsRepository, so a mirror never applies.
-//   - extensions-payload-image: a release payload resolved from the cluster's
-//     image content sources, not an OPCT image.
+// Images without a flag there (controller, sonobuoy) are resolved elsewhere and
+// cannot be overridden alongside --image-repository.
 func (r *RunOptions) mirroredImages() []mirroredImage {
-	return []mirroredImage{
-		{flag: "plugins-image", ref: pkg.PluginsImage, target: &r.PluginsImage},
-		{flag: "collector-image", ref: pkg.CollectorImage, target: &r.CollectorImage},
-		{flag: "must-gather-monitoring-image", ref: pkg.MustGatherMonitoringImage, target: &r.MustGatherMonitoringImage},
+	targets := map[string]*string{
+		"plugins-image":                &r.PluginsImage,
+		"collector-image":              &r.CollectorImage,
+		"must-gather-monitoring-image": &r.MustGatherMonitoringImage,
 	}
+	images := []mirroredImage{}
+	for _, img := range pkg.MirroredImages() {
+		if img.Flag == "" {
+			continue
+		}
+		target, ok := targets[img.Flag]
+		if !ok {
+			// Guarded by TestMirroredImagesMatchFlags.
+			continue
+		}
+		images = append(images, mirroredImage{flag: img.Flag, ref: img.Name, target: target})
+	}
+	return images
 }
 
 // captureChangedImageFlags records which mirrorable image flags the user set
