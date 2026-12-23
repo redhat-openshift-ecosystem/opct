@@ -1,6 +1,7 @@
 package run
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/redhat-openshift-ecosystem/opct/internal/opct/plugin"
@@ -260,13 +261,15 @@ func TestImageRepositoryPreservesExplicitFlags(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &RunOptions{
-				imageRepository:                  tc.mirror,
-				PluginsImage:                     pkg.GetPluginsImage(),
-				CollectorImage:                   pkg.GetCollectorImage(),
-				MustGatherMonitoringImage:        pkg.GetMustGatherMonitoring(),
-				pluginsImageChanged:              tc.pluginsImageSet,
-				collectorImageChanged:            tc.collectorImageSet,
-				mustGatherMonitoringImageChanged: tc.mustGatherImageSet,
+				imageRepository:           tc.mirror,
+				PluginsImage:              pkg.GetPluginsImage(),
+				CollectorImage:            pkg.GetCollectorImage(),
+				MustGatherMonitoringImage: pkg.GetMustGatherMonitoring(),
+				changedImageFlags: map[string]bool{
+					"plugins-image":                tc.pluginsImageSet,
+					"collector-image":              tc.collectorImageSet,
+					"must-gather-monitoring-image": tc.mustGatherImageSet,
+				},
 			}
 			if tc.pluginsImage != "" {
 				r.PluginsImage = tc.pluginsImage
@@ -305,6 +308,40 @@ func TestImageRepositoryCobraChanged(t *testing.T) {
 	}
 	if cmd.Flags().Changed("collector-image") {
 		t.Error("collector-image should not be marked as changed when not set")
+	}
+}
+
+// TestMirroredImagesMatchFlags locks the mirroredImages table to the flags that
+// --image-repository is allowed to rewrite, so a new image cannot be added to
+// the table without a matching flag, and the excluded images stay excluded.
+func TestMirroredImagesMatchFlags(t *testing.T) {
+	cmd := NewCmdRun()
+	r := &RunOptions{}
+
+	got := make([]string, 0, len(r.mirroredImages()))
+	for _, img := range r.mirroredImages() {
+		if cmd.Flags().Lookup(img.flag) == nil {
+			t.Errorf("mirroredImages references unregistered flag %q", img.flag)
+		}
+		if img.target == nil || img.ref == "" {
+			t.Errorf("mirroredImages entry %q has empty ref or nil target", img.flag)
+		}
+		got = append(got, img.flag)
+	}
+
+	want := []string{"plugins-image", "collector-image", "must-gather-monitoring-image"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("mirroredImages flags = %v, want %v", got, want)
+	}
+
+	// Images excluded by design: sonobuoy is version-locked and rejected
+	// alongside --image-repository, the other two are not OPCT-owned images.
+	for _, flag := range []string{"sonobuoy-image", "openshift-tests-image", "extensions-payload-image"} {
+		for _, img := range r.mirroredImages() {
+			if img.flag == flag {
+				t.Errorf("%q must not be in mirroredImages", flag)
+			}
+		}
 	}
 }
 

@@ -54,11 +54,10 @@ type RunOptions struct {
 	MustGatherMonitoringImage string
 	OpenshiftTestsImage       string
 
-	// Track whether image flags were explicitly set by the user so that
-	// --image-repository does not silently overwrite them (OPCT-521).
-	pluginsImageChanged              bool
-	collectorImageChanged            bool
-	mustGatherMonitoringImageChanged bool
+	// changedImageFlags records which mirrorable image flags the user set
+	// explicitly, so --image-repository does not silently overwrite them
+	// (OPCT-521). Keyed by flag name, populated in RunE.
+	changedImageFlags map[string]bool
 
 	timeout      int
 	watch        bool
@@ -202,9 +201,10 @@ func NewCmdRun() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			o.pluginsImageChanged = cmd.Flags().Changed("plugins-image")
-			o.collectorImageChanged = cmd.Flags().Changed("collector-image")
-			o.mustGatherMonitoringImageChanged = cmd.Flags().Changed("must-gather-monitoring-image")
+			o.changedImageFlags = make(map[string]bool, len(o.mirroredImages()))
+			for _, img := range o.mirroredImages() {
+				o.changedImageFlags[img.flag] = cmd.Flags().Changed(img.flag)
+			}
 
 			log.Info("Running OPCT...")
 			if err := o.Run(cli); err != nil {
@@ -754,26 +754,47 @@ func rewritePullspecThroughMirrors(desiredImage, desiredVersion string, mappings
 	return fmt.Sprintf("%s:%s", rewritten, desiredVersion)
 }
 
+// mirroredImage pairs an image that --image-repository may rewrite with the
+// flag that overrides it.
+type mirroredImage struct {
+	flag   string
+	ref    string
+	target *string
+}
+
+// mirroredImages lists the OPCT-owned images that --image-repository rewrites
+// and that the user may override individually.
+//
+// Images deliberately excluded, and why:
+//   - sonobuoy-image: pinned to the embedded sonobuoy library version, so it is
+//     always mirrored and may not be combined with --image-repository (Run()
+//     rejects that combination).
+//   - openshift-tests-image: defaults to the in-cluster registry, not
+//     DefaultToolsRepository, so a mirror never applies.
+//   - extensions-payload-image: a release payload resolved from the cluster's
+//     image content sources, not an OPCT image.
+func (r *RunOptions) mirroredImages() []mirroredImage {
+	return []mirroredImage{
+		{flag: "plugins-image", ref: pkg.PluginsImage, target: &r.PluginsImage},
+		{flag: "collector-image", ref: pkg.CollectorImage, target: &r.CollectorImage},
+		{flag: "must-gather-monitoring-image", ref: pkg.MustGatherMonitoringImage, target: &r.MustGatherMonitoringImage},
+	}
+}
+
 // resolveImages applies --image-repository to all images that were not
 // explicitly overridden via their own flag. Explicit flags take precedence
 // so that a disconnected run can pin a specific image tag (OPCT-521).
 func (r *RunOptions) resolveImages() {
-	imageRepository := pkg.DefaultToolsRepository
-	if r.imageRepository != "" {
-		imageRepository = r.imageRepository
+	if r.imageRepository == "" || r.imageRepository == pkg.DefaultToolsRepository {
+		return
 	}
-	if imageRepository != pkg.DefaultToolsRepository {
-		log.Infof("Setting up images for custom image repository %s", imageRepository)
-		r.sonobuoyImage = fmt.Sprintf("%s/%s", imageRepository, pkg.SonobuoyImage)
-		if !r.pluginsImageChanged {
-			r.PluginsImage = fmt.Sprintf("%s/%s", imageRepository, pkg.PluginsImage)
+	log.Infof("Setting up images for custom image repository %s", r.imageRepository)
+	r.sonobuoyImage = fmt.Sprintf("%s/%s", r.imageRepository, pkg.SonobuoyImage)
+	for _, img := range r.mirroredImages() {
+		if r.changedImageFlags[img.flag] {
+			continue
 		}
-		if !r.collectorImageChanged {
-			r.CollectorImage = fmt.Sprintf("%s/%s", imageRepository, pkg.CollectorImage)
-		}
-		if !r.mustGatherMonitoringImageChanged {
-			r.MustGatherMonitoringImage = fmt.Sprintf("%s/%s", imageRepository, pkg.MustGatherMonitoringImage)
-		}
+		*img.target = fmt.Sprintf("%s/%s", r.imageRepository, img.ref)
 	}
 }
 
