@@ -360,6 +360,46 @@ func TestMirroredImagesMatchFlags(t *testing.T) {
 	}
 }
 
+// TestValidateSonobuoyImageConflict verifies that --sonobuoy-image and
+// --image-repository are rejected when used together (OPCT-522).
+func TestValidateSonobuoyImageConflict(t *testing.T) {
+	tests := []struct {
+		name          string
+		mirror        string
+		sonobuoyImage string
+		wantErr       bool
+	}{
+		{
+			name:          "no mirror is always valid",
+			sonobuoyImage: "custom.io/sonobuoy:dev",
+		},
+		{
+			name:          "mirror with default sonobuoy is valid",
+			mirror:        "mirror.example.com/opct",
+			sonobuoyImage: pkg.GetSonobuoyImage(),
+		},
+		{
+			name:          "mirror with custom sonobuoy is rejected",
+			mirror:        "mirror.example.com/opct",
+			sonobuoyImage: "custom.io/sonobuoy:dev",
+			wantErr:       true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &RunOptions{
+				imageRepository: tc.mirror,
+				sonobuoyImage:   tc.sonobuoyImage,
+			}
+			err := r.validateSonobuoyImageConflict()
+			if (err != nil) != tc.wantErr {
+				t.Errorf("validateSonobuoyImageConflict() error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // TestControllerImage covers the dedicated-e2e-controller image resolution.
 // In a disconnected run the quay.io image is unreachable, so the image
 // mirrored into --image-repository must be used instead.

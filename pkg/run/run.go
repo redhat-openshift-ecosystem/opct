@@ -185,6 +185,14 @@ func NewCmdRun() *cobra.Command {
 				return err
 			}
 
+			// Resolve --image-repository before preflight so disconnected
+			// mirrors are checked instead of unreachable quay.io defaults.
+			o.captureChangedImageFlags(cmd.Flags())
+			if err := o.validateSonobuoyImageConflict(); err != nil {
+				return err
+			}
+			o.resolveImages()
+
 			// Pre-run validations
 			if errs := o.PreRunValidations(cli.KClient, cli.RestConfig); len(errs) > 0 {
 				if !o.devSkipChecks {
@@ -201,8 +209,6 @@ func NewCmdRun() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			o.captureChangedImageFlags(cmd.Flags())
-
 			log.Info("Running OPCT...")
 			if err := o.Run(cli); err != nil {
 				log.WithError(err).Errorf("execution finished with errors.")
@@ -797,6 +803,19 @@ func (r *RunOptions) captureChangedImageFlags(flags *pflag.FlagSet) {
 	}
 }
 
+// validateSonobuoyImageConflict rejects the mutually exclusive combination
+// of --sonobuoy-image and --image-repository.
+func (r *RunOptions) validateSonobuoyImageConflict() error {
+	if r.imageRepository == "" {
+		return nil
+	}
+	defaultSonobuoyImage := pkg.GetSonobuoyImage()
+	if r.sonobuoyImage != defaultSonobuoyImage {
+		return fmt.Errorf("the image override --sonobuoy-image cannot be used with --image-repository")
+	}
+	return nil
+}
+
 // resolveImages applies --image-repository to all images that were not
 // explicitly overridden via their own flag. Explicit flags take precedence
 // so that a disconnected run can pin a specific image tag (OPCT-521).
@@ -818,21 +837,9 @@ func (r *RunOptions) resolveImages() {
 func (r *RunOptions) Run(cli *client.Client) error {
 	var manifests []*manifest.Manifest
 
-	defaultSonobuoyImage := fmt.Sprintf("%s/sonobuoy:%s", pkg.DefaultToolsRepository, buildinfo.Version)
-	overrideSonobuoyImageSet := r.sonobuoyImage != defaultSonobuoyImage
-	if r.imageRepository != "" {
-		// sonobuoy-image override is used in dev environment to
-		// test custom aggregator/worker image. Not allowed to be used in
-		// production environment validated by OPCT, for that reason the instruction is to
-		// mirror the sonobuoy image to /sonobuoy:version when deploying in
-		// disconnected environment.
-		if overrideSonobuoyImageSet {
-			log.Errorf("The image override --sonobuoy-image cannot be used with --image-repository")
-			os.Exit(1)
-		}
-		log.Infof("Mirror registry is configured %s ", r.imageRepository)
-	}
-	r.resolveImages()
+	// Image resolution (--image-repository, sonobuoy conflict check) is
+	// handled in PreRunE before preflight validations.
+
 	// Let Sonobuoy do some preflight checks before we run
 	errs := cli.SClient.PreflightChecks(&sonobuoyclient.PreflightConfig{
 		Namespace:           pkg.CertificationNamespace,
