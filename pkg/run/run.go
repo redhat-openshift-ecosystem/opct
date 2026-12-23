@@ -54,6 +54,12 @@ type RunOptions struct {
 	MustGatherMonitoringImage string
 	OpenshiftTestsImage       string
 
+	// Track whether image flags were explicitly set by the user so that
+	// --image-repository does not silently overwrite them (OPCT-521).
+	pluginsImageChanged              bool
+	collectorImageChanged            bool
+	mustGatherMonitoringImageChanged bool
+
 	timeout      int
 	watch        bool
 	mode         string
@@ -196,6 +202,10 @@ func NewCmdRun() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			o.pluginsImageChanged = cmd.Flags().Changed("plugins-image")
+			o.collectorImageChanged = cmd.Flags().Changed("collector-image")
+			o.mustGatherMonitoringImageChanged = cmd.Flags().Changed("must-gather-monitoring-image")
+
 			log.Info("Running OPCT...")
 			if err := o.Run(cli); err != nil {
 				log.WithError(err).Errorf("execution finished with errors.")
@@ -744,11 +754,33 @@ func rewritePullspecThroughMirrors(desiredImage, desiredVersion string, mappings
 	return fmt.Sprintf("%s:%s", rewritten, desiredVersion)
 }
 
+// resolveImages applies --image-repository to all images that were not
+// explicitly overridden via their own flag. Explicit flags take precedence
+// so that a disconnected run can pin a specific image tag (OPCT-521).
+func (r *RunOptions) resolveImages() {
+	imageRepository := pkg.DefaultToolsRepository
+	if r.imageRepository != "" {
+		imageRepository = r.imageRepository
+	}
+	if imageRepository != pkg.DefaultToolsRepository {
+		log.Infof("Setting up images for custom image repository %s", imageRepository)
+		r.sonobuoyImage = fmt.Sprintf("%s/%s", imageRepository, pkg.SonobuoyImage)
+		if !r.pluginsImageChanged {
+			r.PluginsImage = fmt.Sprintf("%s/%s", imageRepository, pkg.PluginsImage)
+		}
+		if !r.collectorImageChanged {
+			r.CollectorImage = fmt.Sprintf("%s/%s", imageRepository, pkg.CollectorImage)
+		}
+		if !r.mustGatherMonitoringImageChanged {
+			r.MustGatherMonitoringImage = fmt.Sprintf("%s/%s", imageRepository, pkg.MustGatherMonitoringImage)
+		}
+	}
+}
+
 // Run setup and provision the certification environment.
 func (r *RunOptions) Run(cli *client.Client) error {
 	var manifests []*manifest.Manifest
 
-	imageRepository := pkg.DefaultToolsRepository
 	defaultSonobuoyImage := fmt.Sprintf("%s/sonobuoy:%s", pkg.DefaultToolsRepository, buildinfo.Version)
 	overrideSonobuoyImageSet := r.sonobuoyImage != defaultSonobuoyImage
 	if r.imageRepository != "" {
@@ -761,16 +793,9 @@ func (r *RunOptions) Run(cli *client.Client) error {
 			log.Errorf("The image override --sonobuoy-image cannot be used with --image-repository")
 			os.Exit(1)
 		}
-		imageRepository = r.imageRepository
 		log.Infof("Mirror registry is configured %s ", r.imageRepository)
 	}
-	if imageRepository != pkg.DefaultToolsRepository {
-		log.Infof("Setting up images for custom image repository %s", imageRepository)
-		r.sonobuoyImage = fmt.Sprintf("%s/%s", imageRepository, pkg.SonobuoyImage)
-		r.PluginsImage = fmt.Sprintf("%s/%s", imageRepository, pkg.PluginsImage)
-		r.CollectorImage = fmt.Sprintf("%s/%s", imageRepository, pkg.CollectorImage)
-		r.MustGatherMonitoringImage = fmt.Sprintf("%s/%s", imageRepository, pkg.MustGatherMonitoringImage)
-	}
+	r.resolveImages()
 	// Let Sonobuoy do some preflight checks before we run
 	errs := cli.SClient.PreflightChecks(&sonobuoyclient.PreflightConfig{
 		Namespace:           pkg.CertificationNamespace,

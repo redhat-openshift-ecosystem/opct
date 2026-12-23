@@ -186,6 +186,102 @@ func TestWithDisconnectedFlag(t *testing.T) {
 	}
 }
 
+// TestImageRepositoryPreservesExplicitFlags verifies that --image-repository
+// does not overwrite image flags the user set explicitly (OPCT-521).
+func TestImageRepositoryPreservesExplicitFlags(t *testing.T) {
+	tests := []struct {
+		name               string
+		mirror             string
+		pluginsImage       string
+		pluginsImageSet    bool
+		collectorImage     string
+		collectorImageSet  bool
+		wantPluginsImage   string
+		wantCollectorImage string
+	}{
+		{
+			name:               "mirror without explicit flags overrides all images",
+			mirror:             "mirror.example.com/opct",
+			wantPluginsImage:   "mirror.example.com/opct/" + pkg.PluginsImage,
+			wantCollectorImage: "mirror.example.com/opct/" + pkg.CollectorImage,
+		},
+		{
+			name:               "explicit plugins-image preserved with mirror",
+			mirror:             "mirror.example.com/opct",
+			pluginsImage:       "mirror.example.com/opct/plugin-openshift-tests:v0.0.1-custom",
+			pluginsImageSet:    true,
+			wantPluginsImage:   "mirror.example.com/opct/plugin-openshift-tests:v0.0.1-custom",
+			wantCollectorImage: "mirror.example.com/opct/" + pkg.CollectorImage,
+		},
+		{
+			name:               "explicit collector-image preserved with mirror",
+			mirror:             "mirror.example.com/opct",
+			collectorImage:     "mirror.example.com/opct/plugin-artifacts-collector:custom",
+			collectorImageSet:  true,
+			wantPluginsImage:   "mirror.example.com/opct/" + pkg.PluginsImage,
+			wantCollectorImage: "mirror.example.com/opct/plugin-artifacts-collector:custom",
+		},
+		{
+			name:               "both explicit images preserved with mirror",
+			mirror:             "mirror.example.com/opct",
+			pluginsImage:       "custom-registry.io/plugins:v1",
+			pluginsImageSet:    true,
+			collectorImage:     "custom-registry.io/collector:v2",
+			collectorImageSet:  true,
+			wantPluginsImage:   "custom-registry.io/plugins:v1",
+			wantCollectorImage: "custom-registry.io/collector:v2",
+		},
+		{
+			name:               "no mirror uses defaults",
+			wantPluginsImage:   pkg.GetPluginsImage(),
+			wantCollectorImage: pkg.GetCollectorImage(),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &RunOptions{
+				imageRepository:       tc.mirror,
+				PluginsImage:          pkg.GetPluginsImage(),
+				CollectorImage:        pkg.GetCollectorImage(),
+				MustGatherMonitoringImage: pkg.GetMustGatherMonitoring(),
+				pluginsImageChanged:   tc.pluginsImageSet,
+				collectorImageChanged: tc.collectorImageSet,
+			}
+			if tc.pluginsImage != "" {
+				r.PluginsImage = tc.pluginsImage
+			}
+			if tc.collectorImage != "" {
+				r.CollectorImage = tc.collectorImage
+			}
+
+			r.resolveImages()
+
+			if r.PluginsImage != tc.wantPluginsImage {
+				t.Errorf("PluginsImage = %q, want %q", r.PluginsImage, tc.wantPluginsImage)
+			}
+			if r.CollectorImage != tc.wantCollectorImage {
+				t.Errorf("CollectorImage = %q, want %q", r.CollectorImage, tc.wantCollectorImage)
+			}
+		})
+	}
+}
+
+// TestImageRepositoryCobraChanged verifies that cobra.Command.Flags().Changed()
+// correctly propagates to RunOptions when flags are set explicitly.
+func TestImageRepositoryCobraChanged(t *testing.T) {
+	cmd := NewCmdRun()
+	if err := cmd.Flags().Set("plugins-image", "custom-registry.io/plugins:v1"); err != nil {
+		t.Fatalf("setting plugins-image: %v", err)
+	}
+	if !cmd.Flags().Changed("plugins-image") {
+		t.Error("plugins-image should be marked as changed after Set()")
+	}
+	if cmd.Flags().Changed("collector-image") {
+		t.Error("collector-image should not be marked as changed when not set")
+	}
+}
+
 // TestControllerImage covers the dedicated-e2e-controller image resolution.
 // In a disconnected run the quay.io image is unreachable, so the image
 // mirrored into --image-repository must be used instead.
