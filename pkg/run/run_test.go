@@ -1,6 +1,7 @@
 package run
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/redhat-openshift-ecosystem/opct/internal/opct/plugin"
@@ -183,6 +184,179 @@ func TestWithDisconnectedFlag(t *testing.T) {
 				t.Errorf("withDisconnectedFlag(%q) = %q, want %q", tc.provider, got, tc.wantOutput)
 			}
 		})
+	}
+}
+
+// TestImageRepositoryPreservesExplicitFlags verifies that --image-repository
+// does not overwrite image flags the user set explicitly (OPCT-521).
+func TestImageRepositoryPreservesExplicitFlags(t *testing.T) {
+	tests := []struct {
+		name                       string
+		mirror                     string
+		pluginsImage               string
+		pluginsImageSet            bool
+		collectorImage             string
+		collectorImageSet          bool
+		mustGatherImage            string
+		mustGatherImageSet         bool
+		wantPluginsImage           string
+		wantCollectorImage         string
+		wantMustGatherMonitorImage string
+	}{
+		{
+			name:                       "mirror without explicit flags overrides all images",
+			mirror:                     "mirror.example.com/opct",
+			wantPluginsImage:           "mirror.example.com/opct/" + pkg.PluginsImage,
+			wantCollectorImage:         "mirror.example.com/opct/" + pkg.CollectorImage,
+			wantMustGatherMonitorImage: "mirror.example.com/opct/" + pkg.MustGatherMonitoringImage,
+		},
+		{
+			name:                       "explicit plugins-image preserved with mirror",
+			mirror:                     "mirror.example.com/opct",
+			pluginsImage:               "mirror.example.com/opct/plugin-openshift-tests:v0.0.1-custom",
+			pluginsImageSet:            true,
+			wantPluginsImage:           "mirror.example.com/opct/plugin-openshift-tests:v0.0.1-custom",
+			wantCollectorImage:         "mirror.example.com/opct/" + pkg.CollectorImage,
+			wantMustGatherMonitorImage: "mirror.example.com/opct/" + pkg.MustGatherMonitoringImage,
+		},
+		{
+			name:                       "explicit collector-image preserved with mirror",
+			mirror:                     "mirror.example.com/opct",
+			collectorImage:             "mirror.example.com/opct/plugin-artifacts-collector:custom",
+			collectorImageSet:          true,
+			wantPluginsImage:           "mirror.example.com/opct/" + pkg.PluginsImage,
+			wantCollectorImage:         "mirror.example.com/opct/plugin-artifacts-collector:custom",
+			wantMustGatherMonitorImage: "mirror.example.com/opct/" + pkg.MustGatherMonitoringImage,
+		},
+		{
+			name:                       "explicit must-gather-monitoring-image preserved with mirror",
+			mirror:                     "mirror.example.com/opct",
+			mustGatherImage:            "mirror.example.com/opct/must-gather-monitoring:custom",
+			mustGatherImageSet:         true,
+			wantPluginsImage:           "mirror.example.com/opct/" + pkg.PluginsImage,
+			wantCollectorImage:         "mirror.example.com/opct/" + pkg.CollectorImage,
+			wantMustGatherMonitorImage: "mirror.example.com/opct/must-gather-monitoring:custom",
+		},
+		{
+			name:                       "all explicit images preserved with mirror",
+			mirror:                     "mirror.example.com/opct",
+			pluginsImage:               "custom-registry.io/plugins:v1",
+			pluginsImageSet:            true,
+			collectorImage:             "custom-registry.io/collector:v2",
+			collectorImageSet:          true,
+			mustGatherImage:            "custom-registry.io/must-gather:v3",
+			mustGatherImageSet:         true,
+			wantPluginsImage:           "custom-registry.io/plugins:v1",
+			wantCollectorImage:         "custom-registry.io/collector:v2",
+			wantMustGatherMonitorImage: "custom-registry.io/must-gather:v3",
+		},
+		{
+			name:                       "no mirror uses defaults",
+			wantPluginsImage:           pkg.GetPluginsImage(),
+			wantCollectorImage:         pkg.GetCollectorImage(),
+			wantMustGatherMonitorImage: pkg.GetMustGatherMonitoring(),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &RunOptions{
+				imageRepository:           tc.mirror,
+				PluginsImage:              pkg.GetPluginsImage(),
+				CollectorImage:            pkg.GetCollectorImage(),
+				MustGatherMonitoringImage: pkg.GetMustGatherMonitoring(),
+				changedImageFlags: map[string]bool{
+					"plugins-image":                tc.pluginsImageSet,
+					"collector-image":              tc.collectorImageSet,
+					"must-gather-monitoring-image": tc.mustGatherImageSet,
+				},
+			}
+			if tc.pluginsImage != "" {
+				r.PluginsImage = tc.pluginsImage
+			}
+			if tc.collectorImage != "" {
+				r.CollectorImage = tc.collectorImage
+			}
+			if tc.mustGatherImage != "" {
+				r.MustGatherMonitoringImage = tc.mustGatherImage
+			}
+
+			r.resolveImages()
+
+			if r.PluginsImage != tc.wantPluginsImage {
+				t.Errorf("PluginsImage = %q, want %q", r.PluginsImage, tc.wantPluginsImage)
+			}
+			if r.CollectorImage != tc.wantCollectorImage {
+				t.Errorf("CollectorImage = %q, want %q", r.CollectorImage, tc.wantCollectorImage)
+			}
+			if r.MustGatherMonitoringImage != tc.wantMustGatherMonitorImage {
+				t.Errorf("MustGatherMonitoringImage = %q, want %q", r.MustGatherMonitoringImage, tc.wantMustGatherMonitorImage)
+			}
+		})
+	}
+}
+
+// TestImageRepositoryCobraChanged verifies that the flags the user set
+// explicitly are captured into changedImageFlags, which is what stops
+// --image-repository from overwriting them.
+func TestImageRepositoryCobraChanged(t *testing.T) {
+	cmd := NewCmdRun()
+	if err := cmd.Flags().Set("plugins-image", "custom-registry.io/plugins:v1"); err != nil {
+		t.Fatalf("setting plugins-image: %v", err)
+	}
+
+	r := &RunOptions{}
+	r.captureChangedImageFlags(cmd.Flags())
+
+	want := map[string]bool{
+		"plugins-image":                true,
+		"collector-image":              false,
+		"must-gather-monitoring-image": false,
+	}
+	if !reflect.DeepEqual(r.changedImageFlags, want) {
+		t.Errorf("changedImageFlags = %v, want %v", r.changedImageFlags, want)
+	}
+}
+
+// TestMirroredImagesMatchFlags keeps run's image table in sync with
+// pkg.MirroredImages, the list `opct get images` tells partners to mirror.
+// Every overridable image there must be wired to a registered flag and a
+// RunOptions field, otherwise --image-repository would silently skip it.
+func TestMirroredImagesMatchFlags(t *testing.T) {
+	cmd := NewCmdRun()
+	r := &RunOptions{}
+
+	want := []string{}
+	for _, img := range pkg.MirroredImages() {
+		if img.Flag != "" {
+			want = append(want, img.Flag)
+		}
+	}
+
+	got := []string{}
+	for _, img := range r.mirroredImages() {
+		if cmd.Flags().Lookup(img.flag) == nil {
+			t.Errorf("mirroredImages references unregistered flag %q", img.flag)
+		}
+		if img.target == nil || img.ref == "" {
+			t.Errorf("mirroredImages entry %q has empty ref or nil target", img.flag)
+		}
+		got = append(got, img.flag)
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("mirroredImages flags = %v, want %v (wire a RunOptions field for the missing ones)", got, want)
+	}
+
+	// Images excluded by design: controller and sonobuoy are resolved
+	// elsewhere and cannot be overridden alongside --image-repository, and
+	// the last two are not OPCT-owned images.
+	for _, flag := range []string{"sonobuoy-image", "openshift-tests-image", "extensions-payload-image"} {
+		for _, img := range r.mirroredImages() {
+			if img.flag == flag {
+				t.Errorf("%q must not be in mirroredImages", flag)
+			}
+		}
 	}
 }
 
