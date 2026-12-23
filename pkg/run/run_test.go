@@ -190,69 +190,92 @@ func TestWithDisconnectedFlag(t *testing.T) {
 // does not overwrite image flags the user set explicitly (OPCT-521).
 func TestImageRepositoryPreservesExplicitFlags(t *testing.T) {
 	tests := []struct {
-		name               string
-		mirror             string
-		pluginsImage       string
-		pluginsImageSet    bool
-		collectorImage     string
-		collectorImageSet  bool
-		wantPluginsImage   string
-		wantCollectorImage string
+		name                       string
+		mirror                     string
+		pluginsImage               string
+		pluginsImageSet            bool
+		collectorImage             string
+		collectorImageSet          bool
+		mustGatherImage            string
+		mustGatherImageSet         bool
+		wantPluginsImage           string
+		wantCollectorImage         string
+		wantMustGatherMonitorImage string
 	}{
 		{
-			name:               "mirror without explicit flags overrides all images",
-			mirror:             "mirror.example.com/opct",
-			wantPluginsImage:   "mirror.example.com/opct/" + pkg.PluginsImage,
-			wantCollectorImage: "mirror.example.com/opct/" + pkg.CollectorImage,
+			name:                       "mirror without explicit flags overrides all images",
+			mirror:                     "mirror.example.com/opct",
+			wantPluginsImage:           "mirror.example.com/opct/" + pkg.PluginsImage,
+			wantCollectorImage:         "mirror.example.com/opct/" + pkg.CollectorImage,
+			wantMustGatherMonitorImage: "mirror.example.com/opct/" + pkg.MustGatherMonitoringImage,
 		},
 		{
-			name:               "explicit plugins-image preserved with mirror",
-			mirror:             "mirror.example.com/opct",
-			pluginsImage:       "mirror.example.com/opct/plugin-openshift-tests:v0.0.1-custom",
-			pluginsImageSet:    true,
-			wantPluginsImage:   "mirror.example.com/opct/plugin-openshift-tests:v0.0.1-custom",
-			wantCollectorImage: "mirror.example.com/opct/" + pkg.CollectorImage,
+			name:                       "explicit plugins-image preserved with mirror",
+			mirror:                     "mirror.example.com/opct",
+			pluginsImage:               "mirror.example.com/opct/plugin-openshift-tests:v0.0.1-custom",
+			pluginsImageSet:            true,
+			wantPluginsImage:           "mirror.example.com/opct/plugin-openshift-tests:v0.0.1-custom",
+			wantCollectorImage:         "mirror.example.com/opct/" + pkg.CollectorImage,
+			wantMustGatherMonitorImage: "mirror.example.com/opct/" + pkg.MustGatherMonitoringImage,
 		},
 		{
-			name:               "explicit collector-image preserved with mirror",
-			mirror:             "mirror.example.com/opct",
-			collectorImage:     "mirror.example.com/opct/plugin-artifacts-collector:custom",
-			collectorImageSet:  true,
-			wantPluginsImage:   "mirror.example.com/opct/" + pkg.PluginsImage,
-			wantCollectorImage: "mirror.example.com/opct/plugin-artifacts-collector:custom",
+			name:                       "explicit collector-image preserved with mirror",
+			mirror:                     "mirror.example.com/opct",
+			collectorImage:             "mirror.example.com/opct/plugin-artifacts-collector:custom",
+			collectorImageSet:          true,
+			wantPluginsImage:           "mirror.example.com/opct/" + pkg.PluginsImage,
+			wantCollectorImage:         "mirror.example.com/opct/plugin-artifacts-collector:custom",
+			wantMustGatherMonitorImage: "mirror.example.com/opct/" + pkg.MustGatherMonitoringImage,
 		},
 		{
-			name:               "both explicit images preserved with mirror",
-			mirror:             "mirror.example.com/opct",
-			pluginsImage:       "custom-registry.io/plugins:v1",
-			pluginsImageSet:    true,
-			collectorImage:     "custom-registry.io/collector:v2",
-			collectorImageSet:  true,
-			wantPluginsImage:   "custom-registry.io/plugins:v1",
-			wantCollectorImage: "custom-registry.io/collector:v2",
+			name:                       "explicit must-gather-monitoring-image preserved with mirror",
+			mirror:                     "mirror.example.com/opct",
+			mustGatherImage:            "mirror.example.com/opct/must-gather-monitoring:custom",
+			mustGatherImageSet:         true,
+			wantPluginsImage:           "mirror.example.com/opct/" + pkg.PluginsImage,
+			wantCollectorImage:         "mirror.example.com/opct/" + pkg.CollectorImage,
+			wantMustGatherMonitorImage: "mirror.example.com/opct/must-gather-monitoring:custom",
 		},
 		{
-			name:               "no mirror uses defaults",
-			wantPluginsImage:   pkg.GetPluginsImage(),
-			wantCollectorImage: pkg.GetCollectorImage(),
+			name:                       "all explicit images preserved with mirror",
+			mirror:                     "mirror.example.com/opct",
+			pluginsImage:               "custom-registry.io/plugins:v1",
+			pluginsImageSet:            true,
+			collectorImage:             "custom-registry.io/collector:v2",
+			collectorImageSet:          true,
+			mustGatherImage:            "custom-registry.io/must-gather:v3",
+			mustGatherImageSet:         true,
+			wantPluginsImage:           "custom-registry.io/plugins:v1",
+			wantCollectorImage:         "custom-registry.io/collector:v2",
+			wantMustGatherMonitorImage: "custom-registry.io/must-gather:v3",
+		},
+		{
+			name:                       "no mirror uses defaults",
+			wantPluginsImage:           pkg.GetPluginsImage(),
+			wantCollectorImage:         pkg.GetCollectorImage(),
+			wantMustGatherMonitorImage: pkg.GetMustGatherMonitoring(),
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &RunOptions{
-				imageRepository:       tc.mirror,
-				PluginsImage:          pkg.GetPluginsImage(),
-				CollectorImage:        pkg.GetCollectorImage(),
-				MustGatherMonitoringImage: pkg.GetMustGatherMonitoring(),
-				pluginsImageChanged:   tc.pluginsImageSet,
-				collectorImageChanged: tc.collectorImageSet,
+				imageRepository:                  tc.mirror,
+				PluginsImage:                     pkg.GetPluginsImage(),
+				CollectorImage:                   pkg.GetCollectorImage(),
+				MustGatherMonitoringImage:        pkg.GetMustGatherMonitoring(),
+				pluginsImageChanged:              tc.pluginsImageSet,
+				collectorImageChanged:            tc.collectorImageSet,
+				mustGatherMonitoringImageChanged: tc.mustGatherImageSet,
 			}
 			if tc.pluginsImage != "" {
 				r.PluginsImage = tc.pluginsImage
 			}
 			if tc.collectorImage != "" {
 				r.CollectorImage = tc.collectorImage
+			}
+			if tc.mustGatherImage != "" {
+				r.MustGatherMonitoringImage = tc.mustGatherImage
 			}
 
 			r.resolveImages()
@@ -262,6 +285,9 @@ func TestImageRepositoryPreservesExplicitFlags(t *testing.T) {
 			}
 			if r.CollectorImage != tc.wantCollectorImage {
 				t.Errorf("CollectorImage = %q, want %q", r.CollectorImage, tc.wantCollectorImage)
+			}
+			if r.MustGatherMonitoringImage != tc.wantMustGatherMonitorImage {
+				t.Errorf("MustGatherMonitoringImage = %q, want %q", r.MustGatherMonitoringImage, tc.wantMustGatherMonitorImage)
 			}
 		})
 	}
