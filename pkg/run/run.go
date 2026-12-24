@@ -54,6 +54,11 @@ type RunOptions struct {
 	MustGatherMonitoringImage string
 	OpenshiftTestsImage       string
 
+	// changedImageFlags records which mirrorable image flags the user set
+	// explicitly, so --image-repository does not silently overwrite them
+	// (OPCT-521). Keyed by flag name, populated in RunE.
+	changedImageFlags map[string]bool
+
 	timeout      int
 	watch        bool
 	mode         string
@@ -179,6 +184,15 @@ func NewCmdRun() *cobra.Command {
 			if err := o.resolveExtensionsPayloadImage(cli); err != nil {
 				return err
 			}
+
+			// Resolve --image-repository before preflight so disconnected
+			// mirrors are checked instead of unreachable quay.io defaults.
+			o.captureChangedImageFlags(cmd.Flags())
+			if err := o.validateSonobuoyImageConflict(); err != nil {
+				return err
+			}
+			o.resolveImages()
+
 
 			// Pre-run validations
 			if errs := o.PreRunValidations(cli.KClient, cli.RestConfig); len(errs) > 0 {
@@ -503,10 +517,7 @@ func (r *RunOptions) PreRunSetup(kclient kubernetes.Interface) error {
 // the default quay.io image is unreachable, so the CLI image mirrored into
 // the repository is used instead, tagged with the running CLI version.
 func (r *RunOptions) controllerImage() string {
-	if r.imageRepository == "" {
-		return pkg.ControllerImage
-	}
-	return fmt.Sprintf("%s/opct:%s", r.imageRepository, version.Version.Version)
+	return pkg.GetControllerImage(r.imageRepository)
 }
 
 // createConfigMap generic way to create the configMap on the certification namespace.
@@ -747,33 +758,89 @@ func rewritePullspecThroughMirrors(desiredImage, desiredVersion string, mappings
 	return fmt.Sprintf("%s:%s", rewritten, desiredVersion)
 }
 
+// mirroredImage binds an overridable image from pkg.MirroredImages to the
+// RunOptions field holding its resolved pullspec.
+type mirroredImage struct {
+	flag   string
+	ref    string
+	target *string
+}
+
+// mirroredImages are the images that --image-repository rewrites and the user
+// may override individually. The set comes from pkg.MirroredImages, which is
+// shared with `opct get images` so the mirror list and the rewriting cannot
+// drift; this only adds the destination field for each flag.
+//
+// Images without a flag there (controller, sonobuoy) are resolved elsewhere and
+// cannot be overridden alongside --image-repository.
+func (r *RunOptions) mirroredImages() []mirroredImage {
+	targets := map[string]*string{
+		"plugins-image":                &r.PluginsImage,
+		"collector-image":              &r.CollectorImage,
+		"must-gather-monitoring-image": &r.MustGatherMonitoringImage,
+	}
+	images := []mirroredImage{}
+	for _, img := range pkg.MirroredImages() {
+		if img.Flag == "" {
+			continue
+		}
+		target, ok := targets[img.Flag]
+		if !ok {
+			// Guarded by TestMirroredImagesMatchFlags.
+			continue
+		}
+		images = append(images, mirroredImage{flag: img.Flag, ref: img.Name, target: target})
+	}
+	return images
+}
+
+// captureChangedImageFlags records which mirrorable image flags the user set
+// explicitly, so resolveImages can leave those images alone.
+func (r *RunOptions) captureChangedImageFlags(flags *pflag.FlagSet) {
+	images := r.mirroredImages()
+	r.changedImageFlags = make(map[string]bool, len(images))
+	for _, img := range images {
+		r.changedImageFlags[img.flag] = flags.Changed(img.flag)
+	}
+}
+
+// validateSonobuoyImageConflict rejects the mutually exclusive combination
+// of --sonobuoy-image and --image-repository.
+func (r *RunOptions) validateSonobuoyImageConflict() error {
+	if r.imageRepository == "" {
+		return nil
+	}
+	defaultSonobuoyImage := pkg.GetSonobuoyImage()
+	if r.sonobuoyImage != defaultSonobuoyImage {
+		return fmt.Errorf("the image override --sonobuoy-image cannot be used with --image-repository")
+	}
+	return nil
+}
+
+// resolveImages applies --image-repository to all images that were not
+// explicitly overridden via their own flag. Explicit flags take precedence
+// so that a disconnected run can pin a specific image tag (OPCT-521).
+func (r *RunOptions) resolveImages() {
+	if r.imageRepository == "" || r.imageRepository == pkg.DefaultToolsRepository {
+		return
+	}
+	log.Infof("Setting up images for custom image repository %s", r.imageRepository)
+	r.sonobuoyImage = fmt.Sprintf("%s/%s", r.imageRepository, pkg.SonobuoyImage)
+	for _, img := range r.mirroredImages() {
+		if r.changedImageFlags[img.flag] {
+			continue
+		}
+		*img.target = fmt.Sprintf("%s/%s", r.imageRepository, img.ref)
+	}
+}
+
 // Run setup and provision the certification environment.
 func (r *RunOptions) Run(cli *client.Client) error {
 	var manifests []*manifest.Manifest
 
-	imageRepository := pkg.DefaultToolsRepository
-	defaultSonobuoyImage := fmt.Sprintf("%s/sonobuoy:%s", pkg.DefaultToolsRepository, buildinfo.Version)
-	overrideSonobuoyImageSet := r.sonobuoyImage != defaultSonobuoyImage
-	if r.imageRepository != "" {
-		// sonobuoy-image override is used in dev environment to
-		// test custom aggregator/worker image. Not allowed to be used in
-		// production environment validated by OPCT, for that reason the instruction is to
-		// mirror the sonobuoy image to /sonobuoy:version when deploying in
-		// disconnected environment.
-		if overrideSonobuoyImageSet {
-			log.Errorf("The image override --sonobuoy-image cannot be used with --image-repository")
-			os.Exit(1)
-		}
-		imageRepository = r.imageRepository
-		log.Infof("Mirror registry is configured %s ", r.imageRepository)
-	}
-	if imageRepository != pkg.DefaultToolsRepository {
-		log.Infof("Setting up images for custom image repository %s", imageRepository)
-		r.sonobuoyImage = fmt.Sprintf("%s/%s", imageRepository, pkg.SonobuoyImage)
-		r.PluginsImage = fmt.Sprintf("%s/%s", imageRepository, pkg.PluginsImage)
-		r.CollectorImage = fmt.Sprintf("%s/%s", imageRepository, pkg.CollectorImage)
-		r.MustGatherMonitoringImage = fmt.Sprintf("%s/%s", imageRepository, pkg.MustGatherMonitoringImage)
-	}
+	// Image resolution (--image-repository, sonobuoy conflict check) is
+	// handled in PreRunE before preflight validations.
+
 	// Let Sonobuoy do some preflight checks before we run
 	errs := cli.SClient.PreflightChecks(&sonobuoyclient.PreflightConfig{
 		Namespace:           pkg.CertificationNamespace,
